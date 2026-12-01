@@ -478,29 +478,139 @@ def save_issues_batch(crawl_id, issues):
         print(f"Error saving issues batch: {e}")
         return False
 
-def update_url_analysis(crawl_id, urls, chunk_size=5000):
+def update_url_analysis(crawl_id, urls, chunk_size=5000, with_linked_from=True):
     """Rewrite the analysis JSON and linked_from of rows already saved.
 
     Called once when a crawl finishes. Uses the (crawl_id, url) index and
     commits per chunk, so a large crawl never holds the write lock for long
-    while request handlers are reading.
+    while request handlers are reading. with_linked_from=False leaves
+    linked_from alone, for a headless crawl whose rows carry none (see
+    rebuild_linked_from).
     """
     if not urls:
         return True
     try:
         for start in range(0, len(urls), chunk_size):
             chunk = urls[start:start + chunk_size]
-            rows = [(_analysis_json(u), json.dumps(u.get('linked_from', [])), crawl_id, u.get('url'))
-                    for u in chunk if u.get('url')]
             with get_db() as conn:
-                conn.executemany(
-                    'UPDATE crawled_urls SET analysis = ?, linked_from = ? '
-                    'WHERE crawl_id = ? AND url = ?', rows)
+                if with_linked_from:
+                    rows = [(_analysis_json(u), json.dumps(u.get('linked_from', [])), crawl_id, u.get('url'))
+                            for u in chunk if u.get('url')]
+                    conn.executemany(
+                        'UPDATE crawled_urls SET analysis = ?, linked_from = ? '
+                        'WHERE crawl_id = ? AND url = ?', rows)
+                else:
+                    rows = [(_analysis_json(u), crawl_id, u.get('url')) for u in chunk if u.get('url')]
+                    conn.executemany(
+                        'UPDATE crawled_urls SET analysis = ? WHERE crawl_id = ? AND url = ?', rows)
         print(f"Saved crawl analysis for {len(urls)} URLs (crawl {crawl_id})")
         return True
     except Exception as e:
         print(f"Error saving crawl analysis: {e}")
         return False
+
+
+def complete_link_statuses(crawl_id):
+    """Give saved links the status of a target crawled after they were saved.
+
+    Links are saved in batches as pages are crawled, and a link found before
+    its target was fetched is saved without a status. The crawler backfills
+    the status in memory, but not on the row already written, so a loaded
+    crawl or an API client reading the rows missed those broken links.
+    """
+    try:
+        with get_db() as conn:
+            cursor = conn.execute('''
+                UPDATE crawl_links
+                SET target_status = (
+                    SELECT u.status_code FROM crawled_urls u
+                    WHERE u.crawl_id = crawl_links.crawl_id AND u.url = crawl_links.target_url
+                      AND u.status_code IS NOT NULL
+                    ORDER BY u.id LIMIT 1
+                )
+                WHERE crawl_id = ? AND target_status IS NULL
+                  AND EXISTS (
+                    SELECT 1 FROM crawled_urls u
+                    WHERE u.crawl_id = crawl_links.crawl_id AND u.url = crawl_links.target_url
+                      AND u.status_code IS NOT NULL
+                  )
+            ''', (crawl_id,))
+            print(f"Filled {cursor.rowcount} link target statuses (crawl {crawl_id})")
+        return True
+    except Exception as e:
+        print(f"Error completing link statuses: {e}")
+        return False
+
+
+def rebuild_linked_from(crawl_id, include_images=False):
+    """Set every saved row's linked_from from the saved links.
+
+    For a headless crawl, which keeps no source pages in memory. Matches the
+    in-memory meaning: the distinct pages linking to the URL with <a>, plus
+    <img> when images are crawled, in the order they were found.
+    """
+    try:
+        with get_db() as conn:
+            conn.execute('''
+                UPDATE crawled_urls
+                SET linked_from = COALESCE((
+                    SELECT json_group_array(source_url) FROM (
+                        SELECT l.source_url FROM crawl_links l
+                        WHERE l.crawl_id = crawled_urls.crawl_id AND l.target_url = crawled_urls.url
+                          AND (? OR COALESCE(l.placement, '') != 'image')
+                        GROUP BY l.source_url
+                        ORDER BY MIN(l.id)
+                    )
+                ), '[]')
+                WHERE crawl_id = ?
+            ''', (1 if include_images else 0, crawl_id))
+        return True
+    except Exception as e:
+        print(f"Error rebuilding linked_from: {e}")
+        return False
+
+
+class SavedLinks:
+    """A crawl's saved links as an iterable that reads them from the database
+    a chunk at a time, so the crawl analysis can walk every link (it takes two
+    passes) without them all being held in memory. Each link carries only the
+    fields the analysis reads.
+    """
+
+    def __init__(self, crawl_id, chunk_size=5000):
+        self.crawl_id = crawl_id
+        self.chunk_size = chunk_size
+
+    def __iter__(self):
+        after_id = 0
+        while True:
+            with get_db() as conn:
+                rows = conn.execute('''
+                    SELECT id, source_url, target_url, is_internal, target_status, placement
+                    FROM crawl_links WHERE crawl_id = ? AND id > ?
+                    ORDER BY id LIMIT ?
+                ''', (self.crawl_id, after_id, self.chunk_size)).fetchall()
+            for row in rows:
+                yield {
+                    'source_url': row['source_url'],
+                    'target_url': row['target_url'],
+                    'is_internal': bool(row['is_internal']),
+                    'target_status': row['target_status'],
+                    'placement': row['placement'],
+                }
+            if len(rows) < self.chunk_size:
+                return
+            after_id = rows[-1]['id']
+
+
+def crawl_row_count(crawl_id):
+    """How many URL, link and issue rows a saved crawl holds"""
+    with get_db() as conn:
+        return conn.execute('''
+            SELECT (SELECT COUNT(*) FROM crawled_urls WHERE crawl_id = ?)
+                 + (SELECT COUNT(*) FROM crawl_links WHERE crawl_id = ?)
+                 + (SELECT COUNT(*) FROM crawl_issues WHERE crawl_id = ?)
+        ''', (crawl_id, crawl_id, crawl_id)).fetchone()[0]
 
 
 def delete_issues_by_name(crawl_id, issue_names):

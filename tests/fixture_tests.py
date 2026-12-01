@@ -1414,6 +1414,96 @@ def test_canonicals_and_titles():
         srv.shutdown()
 
 
+def test_headless_crawl_saves_the_same_rows_without_holding_them():
+    """A headless crawl (an API client that reads results from the database)
+    must save exactly what a normal crawl saves, analysis included, while
+    holding no links, source pages, journal or issues in memory: holding every
+    link is what grew large crawls past 10 GB until the process was killed.
+
+    Also pins a bug in normal crawls: a link saved before its target was
+    crawled kept a null target_status in the database, because the backfill
+    only reached the in-memory copy.
+    """
+    import json
+    import tempfile
+    from collections import Counter
+    from src import auth_db, crawl_db
+
+    site, external = BASE_PORT + 22, BASE_PORT + 23
+    a = serve(make_handler(_analysis_site(site, external)), site)
+    b = serve(make_handler({}), external)
+    base = f'http://127.0.0.1:{site}'
+    saved = (auth_db.DB_FILE, crawl_db.DB_FILE)
+    tmp = tempfile.TemporaryDirectory()
+    try:
+        auth_db.DB_FILE = crawl_db.DB_FILE = os.path.join(tmp.name, 'headless.db')
+        auth_db.init_db()
+
+        def saved_crawl(headless):
+            crawler = WebCrawler()
+            crawler.config.update({
+                'delay': 0.02, 'concurrency': 1, 'max_urls': 200, 'max_depth': 4,
+                'crawl_external': False, 'discover_sitemaps': True, 'respect_robots': False})
+            # Save every row as it arrives, so links reach SQLite before
+            # their targets are crawled
+            crawler.batch_save_size = 1
+            ok, message = crawler.start_crawl(base + '/', user_id=1, session_id='fixture-session',
+                                              headless=headless)
+            assert ok, message
+            deadline = time.time() + 120
+            while crawler.is_running and time.time() < deadline:
+                time.sleep(0.1)
+            assert not crawler.is_running, 'crawl did not finish within timeout'
+
+            with crawl_db.get_db() as conn:
+                links = {(r['source_url'], r['target_url']): r['target_status'] for r in conn.execute(
+                    'SELECT source_url, target_url, target_status FROM crawl_links WHERE crawl_id = ?',
+                    (crawler.crawl_id,))}
+                rows = {r['url']: (sorted(json.loads(r['linked_from'] or '[]')),
+                                   json.loads(r['analysis'] or '{}')) for r in conn.execute(
+                    'SELECT url, linked_from, analysis FROM crawled_urls WHERE crawl_id = ?',
+                    (crawler.crawl_id,))}
+                issues = Counter((r['url'], r['issue']) for r in conn.execute(
+                    'SELECT url, issue FROM crawl_issues WHERE crawl_id = ?', (crawler.crawl_id,)))
+                unfilled = conn.execute('''
+                    SELECT COUNT(*) FROM crawl_links l
+                    WHERE l.crawl_id = ? AND l.target_status IS NULL AND EXISTS (
+                        SELECT 1 FROM crawled_urls u WHERE u.crawl_id = l.crawl_id
+                        AND u.url = l.target_url AND u.status_code IS NOT NULL)
+                ''', (crawler.crawl_id,)).fetchone()[0]
+            return crawler, links, rows, issues, unfilled
+
+        _, links, rows, issues, unfilled = saved_crawl(headless=False)
+        result('saved links carry the status of targets crawled after them', unfilled == 0,
+               f'{unfilled} links saved without a known target status')
+        result('a link to a broken page is saved with its status',
+               links.get((base + '/', base + '/broken')) == 404,
+               str(links.get((base + '/', base + '/broken'))))
+
+        crawler, h_links, h_rows, h_issues, h_unfilled = saved_crawl(headless=True)
+        result('headless crawl saves the same links and statuses', h_links == links and h_unfilled == 0,
+               f'{len(h_links)} links vs {len(links)}, {h_unfilled} unfilled')
+        mismatched = sorted(url for url in set(rows) | set(h_rows) if rows.get(url) != h_rows.get(url))
+        result('headless crawl saves the same linked_from and analysis for every row', not mismatched,
+               ', '.join(mismatched[:5]))
+        result('headless crawl saves the same issues', h_issues == issues,
+               f'only normal: {dict(issues - h_issues)}, only headless: {dict(h_issues - issues)}')
+
+        lm = crawler.link_manager
+        held = (len(lm.all_links), len(lm.links_set), len(lm.source_pages),
+                len(crawler.event_log._events), len(crawler.issue_detector.detected_issues))
+        result('headless crawl holds no links, source pages, journal or issues',
+               held == (0, 0, 0, 0, 0), f'links, link keys, source pages, events, issues = {held}')
+        extra = set().union(*(r.keys() for r in crawler.crawl_results)) - WebCrawler.SLIM_RESULT_FIELDS
+        result('headless crawl keeps only the row fields the end-of-crawl steps read',
+               not extra, ', '.join(sorted(extra)))
+    finally:
+        a.shutdown()
+        b.shutdown()
+        auth_db.DB_FILE, crawl_db.DB_FILE = saved
+        tmp.cleanup()
+
+
 def _playwright_available():
     try:
         import playwright  # noqa: F401
@@ -1444,6 +1534,7 @@ TESTS = (
     test_analysis_persists_and_crawls_compare,
     test_hostile_input_regressions,
     test_canonicals_and_titles,
+    test_headless_crawl_saves_the_same_rows_without_holding_them,
 )
 
 
