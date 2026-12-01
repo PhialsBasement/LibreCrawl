@@ -19,9 +19,9 @@ If LibreCrawl is replacing a $279/year Screaming Frog, Deepcrawl or Sitebulb lic
 | Tier | Suggested | You get |
 |---|---|---|
 | ☕ Individual | Any amount | My thanks, and a faster LibreCrawl |
-| 🥈 Freelancer / small agency | $20/month | Your name in the Sponsors section below |
-| 🥇 Agency | $100/month | Your logo and link in the Sponsors section below |
-| 🏆 Enterprise | $500/month | Large logo at the top of this README, plus priority on your bug reports and feature requests |
+| 🥈 Freelancer / small agency | $10/month | Your name in the Sponsors section below |
+| 🥇 Agency | $25/month | Your logo and link in the Sponsors section below |
+| 🏆 Featured | $50/month | Your logo and a short description at the top of this README, plus a mention in the relevant docs |
 
 **[Become a sponsor on GitHub](https://github.com/sponsors/PhialsBasement)** (monthly or one-time, and companies can pay through their GitHub billing). You can also give through [PayPal](https://www.paypal.com/donate/?business=7H9HFA3385JS8&no_recurring=0&item_name=Continue+the+development+of+LibreCrawl&currency_code=AUD). Need an invoice for your accounts team? [Open an issue](https://github.com/PhialsBasement/LibreCrawl/issues) or contact me through [librecrawl.com](https://librecrawl.com).
 
