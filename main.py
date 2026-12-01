@@ -60,6 +60,10 @@ DISABLE_REGISTER = args.disable_register or os.getenv('REGISTRATION_DISABLED', '
 DISABLE_GUEST = args.disable_guest or os.getenv('DISABLE_GUEST', '').lower() in ('true', '1', 'yes')
 DEMO_MODE = args.demo or os.getenv('DEMO_MODE', '').lower() in ('true', '1', 'yes')
 SKIP_AUTH = args.dangerously_skip_auth or os.getenv('DANGEROUSLY_SKIP_AUTH', '').lower() in ('true', '1', 'yes')
+# Viewing, loading or resuming a saved crawl holds all of its rows in memory at
+# once (a few KB each), so a crawl bigger than this is refused rather than
+# letting the process be killed for running out of memory.
+LOAD_MAX_ROWS = int(os.getenv('LOAD_MAX_ROWS', '500000'))
 ZOHO = ZohoOAuthConfig(registration_disabled=DISABLE_REGISTER)
 
 app = Flask(__name__, template_folder='web/templates', static_folder='web/static')
@@ -965,9 +969,12 @@ def start_crawl():
         crawler.config['demo_mode'] = True
         crawler.config['demo_memory_limit_bytes'] = int(1.5 * 1024 * 1024 * 1024)  # 1.5GB
 
-    # Pass user_id and session_id for database persistence
+    # Pass user_id and session_id for database persistence. headless is for
+    # API clients that read the results back from the database and never
+    # watch the crawl live, so none of its data is held in memory.
     success, message = crawler.start_crawl(url, user_id=user_id, session_id=session_id,
-                                           url_list=url_list)
+                                           url_list=url_list,
+                                           headless=data.get('headless') is True)
 
     # Store crawl_id in session
     if success and crawler.crawl_id:
@@ -1365,6 +1372,20 @@ def list_crawls():
     except Exception as e:
         return jsonify({'success': False, 'error': str(e)})
 
+def crawl_too_large_to_load(crawl_id):
+    """An error response when a saved crawl has too many rows to hold in memory, else None"""
+    from src.crawl_db import crawl_row_count
+
+    rows = crawl_row_count(crawl_id)
+    if rows <= LOAD_MAX_ROWS:
+        return None
+
+    return jsonify({
+        'success': False,
+        'error': f'This crawl has {rows:,} rows, more than the {LOAD_MAX_ROWS:,} that can be '
+                 f'loaded at once without running out of memory (set LOAD_MAX_ROWS to change it).'
+    }), 413
+
 @app.route('/api/crawls/<int:crawl_id>')
 @login_required
 def get_crawl(crawl_id):
@@ -1381,6 +1402,10 @@ def get_crawl(crawl_id):
         # Check ownership (guests have user_id = None)
         if user_id and crawl.get('user_id') != user_id:
             return jsonify({'success': False, 'error': 'Unauthorized'}), 403
+
+        too_large = crawl_too_large_to_load(crawl_id)
+        if too_large:
+            return too_large
 
         # Load all data
         urls = load_crawled_urls(crawl_id)
@@ -1415,6 +1440,10 @@ def load_crawl_into_session(crawl_id):
         # Check ownership
         if user_id and crawl.get('user_id') != user_id:
             return jsonify({'success': False, 'error': 'Unauthorized'}), 403
+
+        too_large = crawl_too_large_to_load(crawl_id)
+        if too_large:
+            return too_large
 
         # Get current crawler instance
         crawler = get_or_create_crawler()
@@ -1453,6 +1482,10 @@ def resume_crawl_endpoint(crawl_id):
     try:
         user_id = session.get('user_id')
         session_id = session.get('session_id')
+
+        too_large = crawl_too_large_to_load(crawl_id)
+        if too_large:
+            return too_large
 
         # Get crawler for this session
         crawler = get_or_create_crawler()

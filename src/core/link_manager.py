@@ -17,12 +17,17 @@ def normalize_url(url):
 class LinkManager:
     """Manages link discovery, tracking, and extraction"""
 
-    def __init__(self, base_domain, event_log=None):
+    def __init__(self, base_domain, event_log=None, retain=True):
         self.base_domain = base_domain
         # Journal for incremental UI sync. Links are emitted while links_lock
         # is held so a status backfill can never be announced before the link
         # it refers to.
         self.event_log = event_log
+        # retain=False (a headless crawl) keeps no links or source pages:
+        # they go to the database only, and linked_from and late target
+        # statuses are completed there when the crawl finishes. Holding
+        # every link is what grew large crawls past 10 GB.
+        self.retain = retain
         self.visited_urls = set()
         self.discovered_urls = deque()
         self.all_discovered_urls = set()
@@ -45,6 +50,8 @@ class LinkManager:
 
     def _add_source(self, target_url, source_url):
         """Record a source page for target_url. Caller holds urls_lock."""
+        if not self.retain:
+            return
         sources = self.source_pages.get(target_url)
         if sources is None:
             sources = self.source_pages[target_url] = {}
@@ -237,6 +244,21 @@ class LinkManager:
         announcing a status backfill for a link the UI has not received yet.
         """
         new_links = []
+
+        if not self.retain:
+            # Each page is fetched once, so a source|target pair can only
+            # repeat within the page's own links
+            seen = set()
+            with self.links_lock:
+                self._index_statuses(crawl_results)
+                for link_data in candidates:
+                    link_key = (link_data['source_url'], link_data['target_url'])
+                    if link_key not in seen:
+                        seen.add(link_key)
+                        link_data['target_status'] = self._status.get(link_data['target_url'])
+                        new_links.append(link_data)
+            return new_links
+
         with self.links_lock:
             # Backfills for links already sent, and fresh statuses
             # for the new ones before they are sent
@@ -273,16 +295,8 @@ class LinkManager:
             self._indexed_links = links
             self._indexed_len = 0
             full = True
-        if crawl_results is not self._status_src or len(crawl_results) < self._status_len:
-            self._status = {}
-            self._status_src = crawl_results
-            self._status_len = 0
-            full = True
-
-        new_results = crawl_results[self._status_len:]
-        self._status_len += len(new_results)
-        for result in new_results:
-            self._status[result['url']] = result['status_code']
+        new_results, replaced = self._index_statuses(crawl_results)
+        full = full or replaced
 
         new_links = links[self._indexed_len:]
         self._indexed_len += len(new_links)
@@ -303,6 +317,25 @@ class LinkManager:
                 link['target_status'] = self._status[target]
                 changed.append(link)
         return changed
+
+    def _index_statuses(self, crawl_results):
+        """Add results since the last call to the URL -> status index.
+
+        Caller holds links_lock. Returns (new results, whether the
+        index was rebuilt because the list was replaced or cleared).
+        """
+        replaced = False
+        if crawl_results is not self._status_src or len(crawl_results) < self._status_len:
+            self._status = {}
+            self._status_src = crawl_results
+            self._status_len = 0
+            replaced = True
+
+        new_results = crawl_results[self._status_len:]
+        self._status_len += len(new_results)
+        for result in new_results:
+            self._status[result['url']] = result['status_code']
+        return new_results, replaced
 
     def _detect_link_placement(self, link_element):
         """Detect where on the page a link is placed"""
