@@ -13,7 +13,7 @@ A web-based multi-tenant crawler for SEO analysis and website auditing.
 
 **Browse plugins other people have built, or share your own, at the [Plugin Workshop](https://workshop.librecrawl.com)**.
 
-LibreCrawl will ***always*** be free and open source. It's built and maintained by one person, with no paid tier and no investors.
+LibreCrawl will ***always*** be free and open source. It's built and maintained by one person, funded by its sponsors, with no paid tier and no investors.
 
 ### 💼 Using LibreCrawl at an agency or company?
 
