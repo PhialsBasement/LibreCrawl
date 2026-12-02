@@ -1504,6 +1504,66 @@ def test_headless_crawl_saves_the_same_rows_without_holding_them():
         tmp.cleanup()
 
 
+def test_saved_row_completion_is_linear():
+    """Completing link statuses and rebuilding linked_from at the end of a
+    crawl were single correlated UPDATEs on which SQLite chose the wrong
+    index, scanning every URL per link and every link per URL. A crawl of
+    55,000 URLs ran for a day holding the write lock, so every other write
+    failed with "database is locked". Both must stay linear in the crawl and
+    give the same answers."""
+    import json
+    import random
+    import tempfile
+    from src import crawl_db
+
+    saved = crawl_db.DB_FILE
+    tmp = tempfile.TemporaryDirectory()
+    try:
+        crawl_db.DB_FILE = os.path.join(tmp.name, 'scale.db')
+        crawl_db.init_crawl_tables()
+        crawl_id = crawl_db.create_crawl(None, 'fixture-session', 'https://x.au', 'x.au', {})
+
+        pages, nav = 3000, 40
+        urls = [f'https://x.au/p{i}/' for i in range(pages)]
+        rng = random.Random(7)
+        with crawl_db.get_db() as conn:
+            conn.executemany(
+                'INSERT INTO crawled_urls (crawl_id, url, status_code, linked_from) VALUES (?, ?, ?, ?)',
+                [(crawl_id, url, 404 if i % 100 == 0 else 200, '[]') for i, url in enumerate(urls)])
+            # Every page links to the navigation pages and a few others, all
+            # saved before their targets' statuses were known
+            conn.executemany(
+                'INSERT INTO crawl_links (crawl_id, source_url, target_url, is_internal, target_status, placement) '
+                'VALUES (?, ?, ?, 1, NULL, ?)',
+                [(crawl_id, source, target, 'navigation' if j < nav else 'body')
+                 for source in urls
+                 for j, target in enumerate(urls[:nav] + rng.sample(urls, 10))])
+
+        started = time.time()
+        crawl_db.complete_link_statuses(crawl_id)
+        crawl_db.rebuild_linked_from(crawl_id)
+        elapsed = time.time() - started
+
+        with crawl_db.get_db() as conn:
+            unfilled = conn.execute('SELECT COUNT(*) FROM crawl_links WHERE crawl_id = ? AND target_status IS NULL',
+                                    (crawl_id,)).fetchone()[0]
+            not_404 = conn.execute(
+                'SELECT COUNT(*) FROM crawl_links WHERE crawl_id = ? AND target_url = ? AND target_status != 404',
+                (crawl_id, urls[0])).fetchone()[0]
+            home_sources = json.loads(conn.execute(
+                'SELECT linked_from FROM crawled_urls WHERE crawl_id = ? AND url = ?',
+                (crawl_id, urls[0])).fetchone()[0])
+
+        result('every saved link gets its target status', unfilled == 0 and not_404 == 0,
+               f'{unfilled} unfilled, {not_404} links to the 404 page not marked 404')
+        result('linked_from lists every page linking to a URL, in the order found',
+               home_sources == urls, f'{len(home_sources)} sources')
+        result('completing 150,000 saved links takes seconds, not hours', elapsed < 30, f'{elapsed:.1f}s')
+    finally:
+        crawl_db.DB_FILE = saved
+        tmp.cleanup()
+
+
 def _playwright_available():
     try:
         import playwright  # noqa: F401
@@ -1535,6 +1595,7 @@ TESTS = (
     test_hostile_input_regressions,
     test_canonicals_and_titles,
     test_headless_crawl_saves_the_same_rows_without_holding_them,
+    test_saved_row_completion_is_linear,
 )
 
 

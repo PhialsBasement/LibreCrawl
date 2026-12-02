@@ -510,60 +510,87 @@ def update_url_analysis(crawl_id, urls, chunk_size=5000, with_linked_from=True):
         return False
 
 
-def complete_link_statuses(crawl_id):
+def complete_link_statuses(crawl_id, chunk_size=5000):
     """Give saved links the status of a target crawled after they were saved.
 
     Links are saved in batches as pages are crawled, and a link found before
     its target was fetched is saved without a status. The crawler backfills
     the status in memory, but not on the row already written, so a loaded
     crawl or an API client reading the rows missed those broken links.
+
+    Linear in the crawl's size: the URL -> status map is read once, then the
+    links are walked in id order a chunk at a time and updated by id. Each
+    chunk is its own transaction, so other writers are never locked out for
+    long. (A single correlated UPDATE let SQLite pick the status index and
+    scan every URL for every link: days on a crawl of 55,000 URLs, holding
+    the write lock throughout.)
     """
     try:
+        statuses = {}
         with get_db() as conn:
-            cursor = conn.execute('''
-                UPDATE crawl_links
-                SET target_status = (
-                    SELECT u.status_code FROM crawled_urls u
-                    WHERE u.crawl_id = crawl_links.crawl_id AND u.url = crawl_links.target_url
-                      AND u.status_code IS NOT NULL
-                    ORDER BY u.id LIMIT 1
-                )
-                WHERE crawl_id = ? AND target_status IS NULL
-                  AND EXISTS (
-                    SELECT 1 FROM crawled_urls u
-                    WHERE u.crawl_id = crawl_links.crawl_id AND u.url = crawl_links.target_url
-                      AND u.status_code IS NOT NULL
-                  )
-            ''', (crawl_id,))
-            print(f"Filled {cursor.rowcount} link target statuses (crawl {crawl_id})")
+            # Newest first, so the earliest row for a URL wins
+            for row in conn.execute(
+                    'SELECT url, status_code FROM crawled_urls INDEXED BY idx_crawled_urls_crawl '
+                    'WHERE crawl_id = ? AND status_code IS NOT NULL ORDER BY id DESC', (crawl_id,)):
+                statuses[row['url']] = row['status_code']
+
+        filled = 0
+        after_id = 0
+        while True:
+            with get_db() as conn:
+                rows = conn.execute(
+                    'SELECT id, target_url, target_status FROM crawl_links INDEXED BY idx_crawl_links_crawl '
+                    'WHERE crawl_id = ? AND id > ? ORDER BY id LIMIT ?',
+                    (crawl_id, after_id, chunk_size)).fetchall()
+                updates = [(statuses[row['target_url']], row['id']) for row in rows
+                           if row['target_status'] is None and row['target_url'] in statuses]
+                if updates:
+                    conn.executemany('UPDATE crawl_links SET target_status = ? WHERE id = ?', updates)
+            filled += len(updates)
+            if len(rows) < chunk_size:
+                break
+            after_id = rows[-1]['id']
+
+        print(f"Filled {filled} link target statuses (crawl {crawl_id})")
         return True
     except Exception as e:
         print(f"Error completing link statuses: {e}")
         return False
 
 
-def rebuild_linked_from(crawl_id, include_images=False):
+def rebuild_linked_from(crawl_id, include_images=False, chunk_size=1000):
     """Set every saved row's linked_from from the saved links.
 
     For a headless crawl, which keeps no source pages in memory. Matches the
     in-memory meaning: the distinct pages linking to the URL with <a>, plus
     <img> when images are crawled, in the order they were found.
+
+    One lookup per URL on the (crawl_id, target_url) index, committed in
+    chunks. INDEXED BY is needed: left to itself SQLite reads every link of
+    the crawl for every URL through the source index.
     """
     try:
         with get_db() as conn:
-            conn.execute('''
-                UPDATE crawled_urls
-                SET linked_from = COALESCE((
-                    SELECT json_group_array(source_url) FROM (
-                        SELECT l.source_url FROM crawl_links l
-                        WHERE l.crawl_id = crawled_urls.crawl_id AND l.target_url = crawled_urls.url
-                          AND (? OR COALESCE(l.placement, '') != 'image')
-                        GROUP BY l.source_url
-                        ORDER BY MIN(l.id)
-                    )
-                ), '[]')
-                WHERE crawl_id = ?
-            ''', (1 if include_images else 0, crawl_id))
+            urls = [row['url'] for row in conn.execute(
+                'SELECT url FROM crawled_urls INDEXED BY idx_crawled_urls_crawl '
+                'WHERE crawl_id = ? ORDER BY id', (crawl_id,))]
+
+        for start in range(0, len(urls), chunk_size):
+            with get_db() as conn:
+                updates = []
+                for url in urls[start:start + chunk_size]:
+                    linked_from = conn.execute('''
+                        SELECT json_group_array(source_url) FROM (
+                            SELECT source_url FROM crawl_links INDEXED BY idx_crawl_links_target
+                            WHERE crawl_id = ? AND target_url = ?
+                              AND (? OR COALESCE(placement, '') != 'image')
+                            GROUP BY source_url
+                            ORDER BY MIN(id)
+                        )
+                    ''', (crawl_id, url, 1 if include_images else 0)).fetchone()[0]
+                    updates.append((linked_from or '[]', crawl_id, url))
+                conn.executemany('UPDATE crawled_urls SET linked_from = ? WHERE crawl_id = ? AND url = ?',
+                                 updates)
         return True
     except Exception as e:
         print(f"Error rebuilding linked_from: {e}")
