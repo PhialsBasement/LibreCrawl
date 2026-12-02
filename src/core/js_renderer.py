@@ -3,7 +3,28 @@ import asyncio
 import threading
 import time
 from playwright.async_api import async_playwright, TimeoutError as PlaywrightTimeoutError
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse, urlsplit
+
+
+def playwright_proxy(config):
+    """The configured proxy as Playwright's proxy option, or None when proxying is off."""
+    proxy_url = config.get('proxy_url')
+    if not config.get('enable_proxy') or not proxy_url:
+        return None
+
+    parts = urlsplit(proxy_url)
+    if not parts.scheme or not parts.hostname:
+        return None
+
+    # Playwright takes credentials as separate fields, not inside the server URL
+    server = f'{parts.scheme}://{parts.hostname}'
+    if parts.port:
+        server += f':{parts.port}'
+    proxy = {'server': server}
+    if parts.username:
+        proxy['username'] = unquote(parts.username)
+        proxy['password'] = unquote(parts.password or '')
+    return proxy
 
 
 class JavaScriptRenderer:
@@ -25,14 +46,15 @@ class JavaScriptRenderer:
             # Choose browser based on configuration
             browser_type = self.config.get('js_browser', 'chromium').lower()
             headless = self.config.get('js_headless', True)
+            proxy = playwright_proxy(self.config)
 
             if browser_type == 'firefox':
-                self.browser = await self.playwright.firefox.launch(headless=headless)
+                self.browser = await self.playwright.firefox.launch(headless=headless, proxy=proxy)
             elif browser_type == 'webkit':
-                self.browser = await self.playwright.webkit.launch(headless=headless)
+                self.browser = await self.playwright.webkit.launch(headless=headless, proxy=proxy)
             else:  # Default to chromium
                 args = ['--no-sandbox', '--disable-dev-shm-usage'] if headless else []
-                self.browser = await self.playwright.chromium.launch(headless=headless, args=args)
+                self.browser = await self.playwright.chromium.launch(headless=headless, args=args, proxy=proxy)
 
             # Create page pool
             max_pages = self.config.get('js_max_concurrent_pages', 3)

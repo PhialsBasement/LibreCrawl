@@ -117,7 +117,8 @@ def crawl(url, timeout=120, url_list=None, **config):
         'crawl_external': False, 'crawl_images': False,
         'discover_sitemaps': False, 'respect_robots': False,
     })
-    crawler.config.update(config)
+    # Same path as the app, so session settings such as the proxy are applied
+    crawler.update_config(config)
 
     ok, message = crawler.start_crawl(url, url_list=url_list)
     assert ok, message
@@ -1414,6 +1415,74 @@ def test_canonicals_and_titles():
         srv.shutdown()
 
 
+# A host that can't resolve: the page only loads if the request really goes through the proxy
+PROXY_ONLY_URL = 'http://librecrawl-proxy-test.invalid/'
+PROXY_USER, PROXY_PASSWORD = 'crawler', 'p@ss word'
+PROXY_PAGE_TITLE = 'Served by the test proxy'
+
+
+def serve_auth_proxy(port, requested_urls):
+    """An HTTP proxy that demands Basic credentials and serves one page for any URL."""
+    import base64
+    expected = 'Basic ' + base64.b64encode(f'{PROXY_USER}:{PROXY_PASSWORD}'.encode()).decode()
+    page = f'<html><head><title>{PROXY_PAGE_TITLE}</title></head><body>ok</body></html>'.encode()
+
+    class Proxy(http.server.BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            # Browsers only send credentials after a 407 challenge
+            if self.headers.get('Proxy-Authorization') != expected:
+                self.send_response(407)
+                self.send_header('Proxy-Authenticate', 'Basic realm="test"')
+                self.send_header('Content-Length', '0')
+                self.end_headers()
+                return
+            requested_urls.append(self.path)
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/html')
+            self.send_header('Content-Length', str(len(page)))
+            self.end_headers()
+            self.wfile.write(page)
+
+    return serve(Proxy, port)
+
+
+def _crawl_through_proxy(port, **config):
+    from urllib.parse import quote
+    requested_urls = []
+    proxy = serve_auth_proxy(port, requested_urls)
+    proxy_url = f'http://{quote(PROXY_USER)}:{quote(PROXY_PASSWORD, safe="")}@127.0.0.1:{port}'
+    try:
+        crawler = crawl(PROXY_ONLY_URL, max_urls=1, enable_proxy=True, proxy_url=proxy_url, **config)
+    finally:
+        proxy.shutdown()
+    page = next((r for r in crawler.crawl_results if r.get('url') == PROXY_ONLY_URL), {})
+    return page, requested_urls
+
+
+def test_proxy_is_used_for_normal_crawling():
+    page, requested_urls = _crawl_through_proxy(BASE_PORT + 30)
+    result('requests crawl goes through the authenticated proxy',
+           page.get('title') == PROXY_PAGE_TITLE and PROXY_ONLY_URL in requested_urls,
+           f"title={page.get('title')!r} proxied={requested_urls}")
+
+
+def test_proxy_is_used_with_javascript_rendering():
+    if not _playwright_available():
+        result('javascript crawl goes through the authenticated proxy', True,
+               'skipped, playwright not installed')
+        return
+    page, requested_urls = _crawl_through_proxy(BASE_PORT + 31, enable_javascript=True,
+                                                js_wait_time=0, js_max_concurrent_pages=1, timeout=180)
+    result('javascript crawl goes through the authenticated proxy',
+           page.get('title') == PROXY_PAGE_TITLE and PROXY_ONLY_URL in requested_urls,
+           f"title={page.get('title')!r} proxied={requested_urls}")
+
+
 def _playwright_available():
     try:
         import playwright  # noqa: F401
@@ -1444,6 +1513,8 @@ TESTS = (
     test_analysis_persists_and_crawls_compare,
     test_hostile_input_regressions,
     test_canonicals_and_titles,
+    test_proxy_is_used_for_normal_crawling,
+    test_proxy_is_used_with_javascript_rendering,
 )
 
 
