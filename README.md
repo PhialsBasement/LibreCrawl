@@ -2,6 +2,9 @@
 
 A web-based multi-tenant crawler for SEO analysis and website auditing.
 
+<p align="center"><sub>Featured sponsor</sub><br>
+<a href="https://byteful.com/?utm_source=github&utm_medium=github-sponsor&utm_campaign=librecrawl_github_sponsorship"><img src="web/static/images/sponsors/byteful-wide.png" alt="Byteful, ethically sourced proxies. Use code LIBRECRAWL10 for 10% off" width="728"></a></p>
+
 🌐 **Website**: [librecrawl.com](https://librecrawl.com)
 
 **Demo no longer available cause people thought it was a prod environ, it isnt, it was a demo to get a taste before installing**
@@ -27,7 +30,9 @@ If LibreCrawl is replacing a $279/year Screaming Frog, Deepcrawl or Sitebulb lic
 
 ### ❤️ Sponsors
 
-*No sponsors yet. Your agency's logo could be first here.*
+**Featured**
+
+- [Byteful](https://byteful.com/?utm_source=github&utm_medium=github-sponsor&utm_campaign=librecrawl_github_sponsorship) supplies ethical residential, mobile, ISP, and datacenter proxies, plus scraping and AI automation tools. Use code `LIBRECRAWL10` for 10% off residential proxies.
 
 ## What it does
 
@@ -357,6 +362,12 @@ Click "Settings" to configure:
 - **Issue exclusion**: patterns to exclude from SEO issue detection
 
 For PageSpeed analysis, add a Google API key in Settings > Requests for higher rate limits (25k/day vs limited).
+
+### Using a proxy
+
+A proxy helps when a site blocks or rate-limits your IP, sits behind a WAF, or shows different content by country. In **Settings > Requests**, tick **Enable Proxy** and enter the proxy URL with its port, including credentials if your provider uses them, e.g. `http://username:password@proxy.example.com:8080`. In standard mode only admin accounts can change this setting. The proxy is used for normal crawling and for JavaScript rendering.
+
+Need proxies? Our featured sponsor [Byteful](https://byteful.com/?utm_source=github&utm_medium=github-sponsor&utm_campaign=librecrawl_github_sponsorship) supplies ethical residential, mobile, ISP, and datacenter proxies. Use code `LIBRECRAWL10` for 10% off residential proxies.
 
 ## Export formats
 
