@@ -153,6 +153,7 @@ from src.core.memory_profiler import UserMemoryTracker
 from src.core.event_log import CrawlEventLog
 from src.core.custom_extractor import CustomExtractor
 from src.core.warc_archiver import WarcArchiver, ARCHIVES_DIR
+from src.core.page_requisites import RequisiteArchiver
 from src.core.crawl_analysis import CrawlAnalyzer, ANALYSIS_ISSUES, apply_indexability
 from src.core.link_manager import normalize_url
 from src.core.seo_extractor import MAX_CANONICALS
@@ -188,6 +189,7 @@ class WebCrawler:
         self.link_manager = None
         self.js_renderer = None
         self.warc_archiver = None
+        self.requisite_archiver = None
         self.sitemap_parser = None
         self.issue_detector = None
         self.custom_extractor = None
@@ -512,7 +514,17 @@ class WebCrawler:
         if self.config.get('enable_javascript', False):
             self.js_renderer = JavaScriptRenderer(self.config)
 
-        self.warc_archiver = self._create_warc_archiver() if self.config.get('archive_warc') else None
+        self.warc_archiver = None
+        self.requisite_archiver = None
+        if self.config.get('archive_warc'):
+            self.warc_archiver = self._create_warc_archiver()
+            self.requisite_archiver = RequisiteArchiver(
+                self.session, self.warc_archiver,
+                fetch_allowed=lambda url: not self.config.get('respect_robots', True) or self._check_robots_txt(url),
+                wait_turn=self.rate_limiter.acquire,
+                timeout=self.config['timeout'],
+                max_bytes=self.config.get('max_file_size') or None,
+            )
 
     def _create_warc_archiver(self):
         """One archive per crawl, named after its database id when it has one."""
@@ -528,12 +540,22 @@ class WebCrawler:
         if not self.warc_archiver:
             return
         try:
-            for hop in [*response.history, response]:
-                self.warc_archiver.write_response(str(hop.url), hop.status_code,
-                                                  list(hop.raw.headers.items()), hop.content)
+            self.warc_archiver.write_requests_response(response, response.content)
         except Exception as e:
-            print(f"Web archive disabled for this crawl, writing failed: {e}")
-            self.warc_archiver = None
+            self._stop_archiving(e)
+
+    def _archive_page_requisites(self, soup, page_url):
+        """Archive the stylesheets, scripts, images and fonts the page needs to render."""
+        if not self.warc_archiver:
+            return
+        try:
+            self.requisite_archiver.archive_for_page(soup, page_url)
+        except OSError as e:
+            self._stop_archiving(e)
+
+    def _stop_archiving(self, error):
+        print(f"Web archive disabled for this crawl, writing failed: {error}")
+        self.warc_archiver = None
 
     def _reset_state(self):
         """Reset crawler state"""
@@ -1389,6 +1411,7 @@ class WebCrawler:
             # Only parse HTML content
             if 'text/html' in response.headers.get('content-type', ''):
                 soup = BeautifulSoup(response.content, 'html.parser')
+                self._archive_page_requisites(soup, final_url)
 
                 # Extract comprehensive data using SEO extractor
                 self.seo_extractor.extract_basic_seo_data(soup, result)

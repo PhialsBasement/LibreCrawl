@@ -50,6 +50,12 @@ class WarcArchiver:
                                                length=len(body), http_headers=http_headers)
             writer.write_record(record)
 
+    def write_requests_response(self, response, body):
+        """Record a requests response, preceded by each redirect hop that led to it."""
+        for hop in response.history:
+            self.write_response(str(hop.url), hop.status_code, list(hop.raw.headers.items()), hop.content)
+        self.write_response(str(response.url), response.status_code, list(response.raw.headers.items()), body)
+
     def _open(self):
         """Open for appending, writing the warcinfo record first when the file is new."""
         os.makedirs(os.path.dirname(self.path), exist_ok=True)

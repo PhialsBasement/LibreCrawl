@@ -56,6 +56,9 @@ def png():
     return b'\x89PNG\r\n\x1a\n' + b'x' * 40
 
 
+BYTES_CONTENT_TYPES = {'.png': 'image/png', '.css': 'text/css', '.js': 'application/javascript'}
+
+
 def make_handler(routes, hits=None, slow_paths=(), slow_seconds=0.0):
     """Build a handler serving `routes`: path -> html str, bytes, (code, location),
     or {'body': html str, 'headers': {name: value}} for extra response headers."""
@@ -89,7 +92,7 @@ def make_handler(routes, hits=None, slow_paths=(), slow_seconds=0.0):
                 self.send_header('Content-Length', '0')
                 self.end_headers()
             elif isinstance(route, bytes):
-                ctype = 'image/png' if self.path.endswith('.png') else 'application/octet-stream'
+                ctype = BYTES_CONTENT_TYPES.get(os.path.splitext(self.path)[1], 'application/octet-stream')
                 self._send(200, route, ctype)
             elif isinstance(route, dict):
                 body = route['body'].encode()
@@ -1529,6 +1532,80 @@ def test_warc_is_off_by_default():
     result('warc: no archive is written unless archiving is turned on', archives == {}, f'archives: {list(archives)}')
 
 
+def test_page_requisite_urls_found_in_html():
+    from bs4 import BeautifulSoup
+    from src.core.page_requisites import page_requisite_urls
+    page = '''<html><head>
+      <link rel="stylesheet" href="/site.css"><link rel="icon" href="/favicon.ico">
+      <link rel="canonical" href="/not-a-requisite"><script src="app.js#v2"></script>
+      <style>@import "print.css"; body { background: url('/bg.png') }</style>
+    </head><body style="background-image: url(/body.png)">
+      <img src="/a.png" srcset="/a-2x.png 2x, /a-3x.png 3x">
+      <picture><source srcset="/b.webp 640w"></picture>
+      <img src="data:image/png;base64,xyz"><img src="/a.png">
+    </body></html>'''
+    found = page_requisite_urls(BeautifulSoup(page, 'html.parser'), 'http://site.test/dir/page')
+    expected = {f'http://site.test{p}' for p in ('/site.css', '/favicon.ico', '/dir/app.js', '/dir/print.css',
+                                                  '/bg.png', '/body.png', '/a.png', '/a-2x.png', '/a-3x.png', '/b.webp')}
+    result('requisites: stylesheets, icons, scripts, images, srcset and CSS urls are found once each',
+           set(found) == expected and len(found) == len(expected), str(sorted(set(found) ^ expected)))
+
+
+def test_css_requisite_urls_found_in_stylesheets():
+    from src.core.page_requisites import css_requisite_urls
+    css = '''@import url("base.css"); @import 'theme.css';
+             @font-face { src: url(/fonts/inter.woff2) format("woff2"); }
+             .hero { background: url( "img/hero.jpg" ) } .x { background: url(data:image/gif;base64,R0) }'''
+    found = css_requisite_urls(css, 'http://cdn.test/css/site.css')
+    expected = ['http://cdn.test/css/base.css', 'http://cdn.test/css/theme.css',
+                'http://cdn.test/fonts/inter.woff2', 'http://cdn.test/css/img/hero.jpg']
+    result('requisites: CSS imports, fonts and images resolve against the stylesheet', found == expected, str(found))
+
+
+def test_stylesheet_recognised_by_extension_when_served_generically():
+    from src.core.page_requisites import _is_stylesheet
+    result('requisites: a .css file sent as application/octet-stream still counts as a stylesheet',
+           _is_stylesheet('http://site.test/site.css?v=3', 'application/octet-stream')
+           and not _is_stylesheet('http://site.test/logo.png', 'image/png'))
+
+
+def test_warc_archives_each_page_requisite_once():
+    port, cdn_port = BASE_PORT + 34, BASE_PORT + 35
+    cdn = f'http://127.0.0.1:{cdn_port}'
+    page = ('<link rel="stylesheet" href="/site.css"><script src="/app.js"></script>'
+            f'<img src="/logo.png" srcset="/logo-2x.png 2x"><img src="{cdn}/cdn-photo.png">')
+    routes = {
+        '/': html(page + '<a href="/second">second</a>'),
+        '/second': html(page),
+        '/site.css': b'@font-face { src: url(/font.woff2) } body { background: url(/bg.png) }',
+        '/app.js': b'console.log(1)',
+        '/logo.png': png(), '/logo-2x.png': png(), '/bg.png': png(), '/font.woff2': b'wOF2',
+    }
+    cdn_hits = []
+    cdn_site = serve(make_handler({'/cdn-photo.png': png()}, hits=cdn_hits), cdn_port)
+    try:
+        crawler, archives = _crawl_into_temp_archive_dir(port, routes, archive_warc=True)
+        cdn_gets = [hit for hit in cdn_hits if hit.startswith('GET')]
+        crawler_without_archive, _ = _crawl_into_temp_archive_dir(port + 2, routes)
+    finally:
+        cdn_site.shutdown()
+    records = next(iter(archives.values()), [])
+    base = f'http://127.0.0.1:{port}'
+    archived = [r[1] for r in records if r[0] == 'response']
+    requisites = [f'{base}{p}' for p in ('/site.css', '/app.js', '/logo.png', '/logo-2x.png', '/bg.png', '/font.woff2')]
+    requisites.append(f'{cdn}/cdn-photo.png')
+
+    missing_or_repeated = {u: archived.count(u) for u in requisites if archived.count(u) != 1}
+    result('warc: each requisite of two pages is archived exactly once, CDN and CSS fonts included',
+           not missing_or_repeated and cdn_gets == ['GET /cdn-photo.png'], f'counts off: {missing_or_repeated}, cdn GETs: {cdn_gets}')
+
+    def crawled_paths(crawler_run, run_port):
+        return {(r.get('url') or '').replace(f':{run_port}', ':PORT') for r in crawler_run.crawl_results}
+    with_archive, without_archive = crawled_paths(crawler, port), crawled_paths(crawler_without_archive, port + 2)
+    result('warc: archiving adds no rows to the crawl results',
+           with_archive == without_archive, str(sorted(with_archive ^ without_archive)))
+
+
 # A host that can't resolve: the page only loads if the request really goes through the proxy
 PROXY_ONLY_URL = 'http://librecrawl-proxy-test.invalid/'
 PROXY_USER, PROXY_PASSWORD = 'crawler', 'p@ss word'
@@ -1633,6 +1710,10 @@ TESTS = (
     test_warc_archive_survives_concurrent_writes,
     test_warc_records_pages_and_redirect_hops,
     test_warc_is_off_by_default,
+    test_page_requisite_urls_found_in_html,
+    test_css_requisite_urls_found_in_stylesheets,
+    test_stylesheet_recognised_by_extension_when_served_generically,
+    test_warc_archives_each_page_requisite_once,
 )
 
 
