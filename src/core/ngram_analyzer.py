@@ -2,7 +2,8 @@
 import re
 from collections import Counter
 
-_EXCLUDED_TAGS = ('script', 'style', 'noscript', 'nav', 'footer')
+# Code, and navigation repeated on every page, aren't page content
+_EXCLUDED_TAGS = ('script', 'style', 'noscript', 'template', 'nav', 'header', 'footer', 'aside')
 _WORD_RE = re.compile(r'[^\s]+')
 _STRIP_CHARS = '.,;:!?()[]{}<>\"\'“”’'
 

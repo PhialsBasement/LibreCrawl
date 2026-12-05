@@ -1562,6 +1562,27 @@ def test_css_requisite_urls_found_in_stylesheets():
     result('requisites: CSS imports, fonts and images resolve against the stylesheet', found == expected, str(found))
 
 
+def test_word_count_is_page_content_only():
+    from bs4 import BeautifulSoup
+    from src.core.seo_extractor import SEOExtractor
+    content_words = 'Five real words of content'
+    page = f'''<html><head><style>.menu {{ color: red }}</style><title>t</title></head><body>
+      <header>Site name and tagline</header>
+      <nav><a href="/a">Home</a> <a href="/b">Products and services</a></nav>
+      <aside>Related posts sidebar</aside>
+      <main><p>{content_words}</p></main>
+      <template>Hidden template text</template><noscript>Enable JavaScript please</noscript>
+      <script>var menu = "lots of script words";</script>
+      <footer>Copyright footer links</footer>
+    </body></html>'''
+    result_row = {}
+    SEOExtractor.extract_basic_seo_data(BeautifulSoup(page, 'html.parser'), result_row)
+    expected_words = len(content_words.split())
+    result('word count: only page content counts, not scripts, styles, nav, header, footer or aside',
+           result_row.get('word_count') == expected_words and result_row.get('body_text') == content_words,
+           f"word_count={result_row.get('word_count')} body_text={result_row.get('body_text')!r}")
+
+
 def test_stylesheet_recognised_by_extension_when_served_generically():
     from src.core.page_requisites import _is_stylesheet
     result('requisites: a .css file sent as application/octet-stream still counts as a stylesheet',
@@ -1864,6 +1885,7 @@ TESTS = (
     test_page_requisite_urls_found_in_html,
     test_css_requisite_urls_found_in_stylesheets,
     test_stylesheet_recognised_by_extension_when_served_generically,
+    test_word_count_is_page_content_only,
     test_warc_archives_each_page_requisite_once,
     test_warc_skips_requisites_of_offsite_redirect_targets,
     test_warc_javascript_mode_archives_what_the_browser_loads,
