@@ -24,7 +24,7 @@ sys.stderr.reconfigure(encoding='utf-8', errors='replace')
 from dotenv import load_dotenv
 load_dotenv()
 
-from flask import Flask, render_template, request, jsonify, session, redirect, url_for
+from flask import Flask, render_template, request, jsonify, session, redirect, url_for, send_file
 from flask_compress import Compress
 from functools import wraps
 from src.crawler import WebCrawler
@@ -38,6 +38,7 @@ NGRAM_EXPORT_FIELDS = [
 from src.auth_db import init_db, create_user, authenticate_user, get_user_by_id, log_guest_crawl, get_guest_crawls_last_24h, verify_user, set_user_tier, create_verification_token, verify_token, get_user_by_email, get_or_create_zoho_user, get_user_settings, save_user_settings, claim_first_admin
 from src.email_service import send_verification_email, send_welcome_email, is_email_configured
 from src.zoho_oauth import ZohoOAuthConfig, ZohoOAuthError
+from src.core.warc_archiver import warc_path_for_crawl
 
 # Parse command line arguments
 parser = argparse.ArgumentParser(description='LibreCrawl - SEO Spider Tool')
@@ -64,6 +65,15 @@ SKIP_AUTH = args.dangerously_skip_auth or os.getenv('DANGEROUSLY_SKIP_AUTH', '')
 # once (a few KB each), so a crawl bigger than this is refused rather than
 # letting the process be killed for running out of memory.
 LOAD_MAX_ROWS = int(os.getenv('LOAD_MAX_ROWS', '500000'))
+
+# macOS's AirPlay Receiver already listens on 5000
+DEFAULT_PORT = 5001 if sys.platform == 'darwin' else 5000
+try:
+    PORT = int(os.getenv('PORT') or DEFAULT_PORT)
+    if not 1 <= PORT <= 65535:
+        raise ValueError
+except ValueError:
+    sys.exit(f"PORT must be a number from 1 to 65535, got {os.getenv('PORT')!r}")
 ZOHO = ZohoOAuthConfig(registration_disabled=DISABLE_REGISTER)
 
 app = Flask(__name__, template_folder='web/templates', static_folder='web/static')
@@ -1363,6 +1373,8 @@ def list_crawls():
 
         crawls = get_user_crawls(user_id, limit=limit, offset=offset, status_filter=status_filter)
         total_count = get_crawl_count(user_id)
+        for crawl in crawls:
+            crawl['has_warc'] = os.path.isfile(warc_path_for_crawl(crawl['id']))
 
         return jsonify({
             'success': True,
@@ -1391,7 +1403,6 @@ def crawl_too_large_to_load(crawl_id):
 def get_crawl(crawl_id):
     """Get complete crawl data by ID"""
     try:
-        user_id = session.get('user_id')
         from src.crawl_db import get_crawl_by_id, load_crawled_urls, load_crawl_links, load_crawl_issues
 
         # Get crawl metadata
@@ -1399,9 +1410,9 @@ def get_crawl(crawl_id):
         if not crawl:
             return jsonify({'success': False, 'error': 'Crawl not found'}), 404
 
-        # Check ownership (guests have user_id = None)
-        if user_id and crawl.get('user_id') != user_id:
-            return jsonify({'success': False, 'error': 'Unauthorized'}), 403
+        # Owners only; a guest sees only the crawls of its own session
+        if not _can_access_crawl(crawl):
+            return jsonify({'success': False, 'error': 'Crawl not found'}), 404
 
         too_large = crawl_too_large_to_load(crawl_id)
         if too_large:
@@ -1429,7 +1440,6 @@ def get_crawl(crawl_id):
 def load_crawl_into_session(crawl_id):
     """Load a historical crawl into the current session"""
     try:
-        user_id = session.get('user_id')
         from src.crawl_db import get_crawl_by_id, load_crawled_urls, load_crawl_links, load_crawl_issues
 
         # Get crawl metadata
@@ -1438,8 +1448,8 @@ def load_crawl_into_session(crawl_id):
             return jsonify({'success': False, 'error': 'Crawl not found'}), 404
 
         # Check ownership
-        if user_id and crawl.get('user_id') != user_id:
-            return jsonify({'success': False, 'error': 'Unauthorized'}), 403
+        if not _can_access_crawl(crawl):
+            return jsonify({'success': False, 'error': 'Crawl not found'}), 404
 
         too_large = crawl_too_large_to_load(crawl_id)
         if too_large:
@@ -1495,6 +1505,10 @@ def resume_crawl_endpoint(crawl_id):
             crawler.config['demo_mode'] = True
             crawler.config['demo_memory_limit_bytes'] = int(1.5 * 1024 * 1024 * 1024)
 
+        from src.crawl_db import get_crawl_by_id
+        if not _can_access_crawl(get_crawl_by_id(crawl_id)):
+            return jsonify({'success': False, 'error': 'Crawl not found'}), 404
+
         # Resume from database
         success, message = crawler.resume_from_database(crawl_id, user_id=user_id, session_id=session_id)
 
@@ -1512,37 +1526,53 @@ def resume_crawl_endpoint(crawl_id):
 def delete_crawl_endpoint(crawl_id):
     """Delete a crawl and all associated data"""
     try:
-        user_id = session.get('user_id')
         from src.crawl_db import delete_crawl, get_crawl_by_id
 
-        # Verify ownership
+        # Owners only; a guest sees only the crawls of its own session
         crawl = get_crawl_by_id(crawl_id)
         if not crawl:
             return jsonify({'success': False, 'error': 'Crawl not found'}), 404
 
-        if user_id and crawl.get('user_id') != user_id:
-            return jsonify({'success': False, 'error': 'Unauthorized'}), 403
+        if not _can_access_crawl(crawl):
+            return jsonify({'success': False, 'error': 'Crawl not found'}), 404
 
         success = delete_crawl(crawl_id)
+        if success and os.path.isfile(warc_path_for_crawl(crawl_id)):
+            os.remove(warc_path_for_crawl(crawl_id))
         return jsonify({'success': success, 'message': 'Crawl deleted successfully' if success else 'Failed to delete crawl'})
     except Exception as e:
         return jsonify({'success': False, 'error': str(e)})
+
+@app.route('/api/crawls/<int:crawl_id>/warc')
+@login_required
+def download_crawl_warc(crawl_id):
+    """Download the web archive saved during a crawl, for its owner only."""
+    from src.crawl_db import get_crawl_by_id
+    crawl = get_crawl_by_id(crawl_id)
+    if not _can_access_crawl(crawl):
+        return jsonify({'success': False, 'error': 'Crawl not found'}), 404
+
+    path = warc_path_for_crawl(crawl_id)
+    if not os.path.isfile(path):
+        return jsonify({'success': False, 'error': 'This crawl has no web archive'}), 404
+    domain = re.sub(r'[^A-Za-z0-9.-]', '_', crawl.get('base_domain') or 'site')
+    return send_file(path, mimetype='application/warc', as_attachment=True,
+                     download_name=f'librecrawl-{domain}-{crawl_id}.warc.gz')
 
 @app.route('/api/crawls/<int:crawl_id>/archive', methods=['POST'])
 @login_required
 def archive_crawl(crawl_id):
     """Archive crawl (mark as archived but keep data)"""
     try:
-        user_id = session.get('user_id')
         from src.crawl_db import set_crawl_status, get_crawl_by_id
 
-        # Verify ownership
+        # Owners only; a guest sees only the crawls of its own session
         crawl = get_crawl_by_id(crawl_id)
         if not crawl:
             return jsonify({'success': False, 'error': 'Crawl not found'}), 404
 
-        if user_id and crawl.get('user_id') != user_id:
-            return jsonify({'success': False, 'error': 'Unauthorized'}), 403
+        if not _can_access_crawl(crawl):
+            return jsonify({'success': False, 'error': 'Crawl not found'}), 404
 
         success = set_crawl_status(crawl_id, 'archived')
         return jsonify({'success': success, 'message': 'Crawl archived successfully' if success else 'Failed to archive crawl'})
@@ -1590,7 +1620,8 @@ def _can_access_crawl(crawl):
     user_id = session.get('user_id')
     if user_id:
         return crawl.get('user_id') == user_id
-    return crawl.get('session_id') == session.get('session_id')
+    session_id = session.get('session_id')
+    return bool(session_id) and crawl.get('session_id') == session_id
 
 @app.route('/api/crawls/compare')
 @login_required
@@ -2349,9 +2380,9 @@ def main():
     print("=" * 60)
     print("LibreCrawl - SEO Spider")
     print("=" * 60)
-    print(f"\n🚀 Server starting on http://0.0.0.0:5000")
-    print(f"🌐 Access from browser: http://localhost:5000")
-    print(f"📱 Access from network: http://<your-ip>:5000")
+    print(f"\n🚀 Server starting on http://0.0.0.0:{PORT}")
+    print(f"🌐 Access from browser: http://localhost:{PORT}")
+    print(f"📱 Access from network: http://<your-ip>:{PORT}")
     print(f"\n✨ Multi-tenancy enabled - each browser session is isolated")
     print(f"💾 Settings stored in browser localStorage")
     print(f"\nPress Ctrl+C to stop the server\n")
@@ -2360,16 +2391,16 @@ def main():
     # Open browser in a separate thread after short delay
     def open_browser():
         time.sleep(1.5)  # Wait for Flask to start
-        webbrowser.open('http://localhost:5000')
+        webbrowser.open(f'http://localhost:{PORT}')
 
     browser_thread = threading.Thread(target=open_browser, daemon=True)
     browser_thread.start()
 
     # Run Flask server with Waitress (production-grade WSGI server)
     from waitress import serve
-    print("Starting LibreCrawl on http://localhost:5000")
+    print(f"Starting LibreCrawl on http://localhost:{PORT}")
     print("Using Waitress WSGI server with multi-threading support")
-    serve(app, host='0.0.0.0', port=5000, threads=8)
+    serve(app, host='0.0.0.0', port=PORT, threads=8)
 
 if __name__ == '__main__':
     main()

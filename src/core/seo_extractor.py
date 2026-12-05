@@ -30,6 +30,9 @@ def rel_tokens(tag):
     return {token.lower() for token in rel}
 
 
+_WORD_RE = re.compile(r'\b\w+\b')
+
+
 class SEOExtractor:
     """Extracts SEO-related data from HTML content"""
 
@@ -59,14 +62,11 @@ class SEOExtractor:
         h3_tags = soup.find_all('h3')
         result['h3'] = [h3.get_text().strip() for h3 in h3_tags[:10]]
 
-        # Count words
-        text_content = soup.get_text()
-        words = re.findall(r'\b\w+\b', text_content)
-        result['word_count'] = len(words)
-
-        # Text sources for n-gram analysis
+        # Page content without scripts, styles or repeated navigation, for
+        # word count and n-gram analysis
         result['body_text'] = visible_text(soup)
         result['heading_texts'] = heading_texts(soup)
+        result['word_count'] = len(_WORD_RE.findall(result['body_text']))
 
         # Extract language
         html_tag = soup.find('html')

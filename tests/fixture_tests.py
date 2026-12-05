@@ -56,6 +56,9 @@ def png():
     return b'\x89PNG\r\n\x1a\n' + b'x' * 40
 
 
+BYTES_CONTENT_TYPES = {'.png': 'image/png', '.css': 'text/css', '.js': 'application/javascript'}
+
+
 def make_handler(routes, hits=None, slow_paths=(), slow_seconds=0.0):
     """Build a handler serving `routes`: path -> html str, bytes, (code, location),
     or {'body': html str, 'headers': {name: value}} for extra response headers."""
@@ -89,7 +92,7 @@ def make_handler(routes, hits=None, slow_paths=(), slow_seconds=0.0):
                 self.send_header('Content-Length', '0')
                 self.end_headers()
             elif isinstance(route, bytes):
-                ctype = 'image/png' if self.path.endswith('.png') else 'application/octet-stream'
+                ctype = BYTES_CONTENT_TYPES.get(os.path.splitext(self.path)[1], 'application/octet-stream')
                 self._send(200, route, ctype)
             elif isinstance(route, dict):
                 body = route['body'].encode()
@@ -117,7 +120,8 @@ def crawl(url, timeout=120, url_list=None, **config):
         'crawl_external': False, 'crawl_images': False,
         'discover_sitemaps': False, 'respect_robots': False,
     })
-    crawler.config.update(config)
+    # Same path as the app, so session settings such as the proxy are applied
+    crawler.update_config(config)
 
     ok, message = crawler.start_crawl(url, url_list=url_list)
     assert ok, message
@@ -1562,6 +1566,481 @@ def test_saved_row_completion_is_linear():
     finally:
         crawl_db.DB_FILE = saved
         tmp.cleanup()
+def read_warc(path):
+    """(record type, target URI, HTTP headers, body) for every record in a WARC file."""
+    from warcio.archiveiterator import ArchiveIterator
+    records = []
+    with open(path, 'rb') as warc_file:
+        for record in ArchiveIterator(warc_file):
+            headers = dict(record.http_headers.headers) if record.http_headers else {}
+            records.append((record.rec_type, record.rec_headers.get_header('WARC-Target-URI'),
+                            headers, record.content_stream().read()))
+    return records
+
+
+def test_warc_archive_appends_across_resume():
+    import tempfile
+    from src.core.warc_archiver import WarcArchiver
+    page_body = b'<html><title>page</title></html>'
+    gzip_served_headers = [('Content-Type', 'text/html'), ('Content-Encoding', 'gzip'),
+                           ('Transfer-Encoding', 'chunked'), ('Content-Length', '20')]
+
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, 'crawl.warc.gz')
+        WarcArchiver(path).write_response('http://site.test/', 200, gzip_served_headers, page_body)
+        # A resumed crawl builds a new archiver on the same file
+        WarcArchiver(path).write_response('http://site.test/next', 404, [('Content-Type', 'text/html')], b'gone')
+        records = read_warc(path)
+
+    types = [r[0] for r in records]
+    result('warc: one warcinfo first, then one response per write, across a resume',
+           types == ['warcinfo', 'response', 'response'], str(types))
+    first_headers, first_body = records[1][2], records[1][3]
+    result('warc: decoded body is stored as-is, with no encoding headers',
+           first_body == page_body and 'Content-Encoding' not in first_headers
+           and 'Transfer-Encoding' not in first_headers
+           and first_headers.get('Content-Length') == str(len(page_body)), str(first_headers))
+
+
+def test_warc_archive_survives_concurrent_writes():
+    import tempfile
+    from src.core.warc_archiver import WarcArchiver
+    writer_threads, records_per_thread = 8, 50
+
+    with tempfile.TemporaryDirectory() as tmp:
+        archiver = WarcArchiver(os.path.join(tmp, 'crawl.warc.gz'))
+
+        def write_batch(thread_index):
+            for i in range(records_per_thread):
+                archiver.write_response(f'http://site.test/{thread_index}/{i}', 200, [], f'{thread_index}-{i}'.encode())
+
+        threads = [threading.Thread(target=write_batch, args=(t,)) for t in range(writer_threads)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        responses = [r for r in read_warc(archiver.path) if r[0] == 'response']
+
+    expected = writer_threads * records_per_thread
+    bodies_match = all(r[3] == r[1].removeprefix('http://site.test/').replace('/', '-').encode() for r in responses)
+    result(f'warc: {expected} records from {writer_threads} threads are all readable and intact',
+           len(responses) == expected and bodies_match, f'{len(responses)} records')
+
+
+def _crawl_into_temp_archive_dir(port, routes, **config):
+    """Crawl a fixture site with archives written to a temporary directory.
+
+    Returns the crawler and the archive files found there.
+    """
+    import tempfile
+    import src.crawler as crawler_module
+    saved_dir = crawler_module.ARCHIVES_DIR
+    site = serve(make_handler(routes), port)
+    with tempfile.TemporaryDirectory() as tmp:
+        crawler_module.ARCHIVES_DIR = tmp
+        try:
+            crawler = crawl(f'http://127.0.0.1:{port}/', **config)
+        finally:
+            crawler_module.ARCHIVES_DIR = saved_dir
+            site.shutdown()
+        archives = {name: read_warc(os.path.join(tmp, name)) for name in os.listdir(tmp)}
+    return crawler, archives
+
+
+ARCHIVE_SITE = {
+    '/': html('<a href="/old">old</a> <a href="/about">about</a>'),
+    '/old': (301, '/new'),
+    '/new': html('<h1>new home</h1>'),
+    '/about': html('<h1>about</h1>'),
+}
+
+
+def test_warc_records_pages_and_redirect_hops():
+    port = BASE_PORT + 32
+    _, archives = _crawl_into_temp_archive_dir(port, ARCHIVE_SITE, archive_warc=True)
+    if len(archives) != 1:
+        result('warc: crawl writes one archive with every page and redirect hop', False, f'archives: {list(archives)}')
+        return
+    records = next(iter(archives.values()))
+    base = f'http://127.0.0.1:{port}'
+    status_of = {r[1]: r for r in records if r[0] == 'response'}
+    expected_pages = {f'{base}/', f'{base}/new', f'{base}/about'}
+    redirect = status_of.get(f'{base}/old')
+    result('warc: crawl writes one archive with every page and redirect hop',
+           records[0][0] == 'warcinfo' and expected_pages <= set(status_of)
+           and redirect is not None and redirect[2].get('Location') == '/new',
+           f'uris: {sorted(status_of)}')
+    about = status_of.get(f'{base}/about')
+    result('warc: archived page body is the HTML the site served',
+           about is not None and about[3] == ARCHIVE_SITE['/about'].encode(), repr(about[3][:60]) if about else 'missing')
+
+
+def test_warc_is_off_by_default():
+    _, archives = _crawl_into_temp_archive_dir(BASE_PORT + 33, ARCHIVE_SITE)
+    result('warc: no archive is written unless archiving is turned on', archives == {}, f'archives: {list(archives)}')
+
+
+def test_page_requisite_urls_found_in_html():
+    from bs4 import BeautifulSoup
+    from src.core.page_requisites import page_requisite_urls
+    page = '''<html><head>
+      <link rel="stylesheet" href="/site.css"><link rel="icon" href="/favicon.ico">
+      <link rel="canonical" href="/not-a-requisite"><script src="app.js#v2"></script>
+      <style>@import "print.css"; body { background: url('/bg.png') }</style>
+    </head><body style="background-image: url(/body.png)">
+      <img src="/a.png" srcset="/a-2x.png 2x, /a-3x.png 3x">
+      <picture><source srcset="/b.webp 640w"></picture>
+      <img src="data:image/png;base64,xyz"><img src="/a.png">
+    </body></html>'''
+    found = page_requisite_urls(BeautifulSoup(page, 'html.parser'), 'http://site.test/dir/page')
+    expected = {f'http://site.test{p}' for p in ('/site.css', '/favicon.ico', '/dir/app.js', '/dir/print.css',
+                                                  '/bg.png', '/body.png', '/a.png', '/a-2x.png', '/a-3x.png', '/b.webp')}
+    result('requisites: stylesheets, icons, scripts, images, srcset and CSS urls are found once each',
+           set(found) == expected and len(found) == len(expected), str(sorted(set(found) ^ expected)))
+
+
+def test_css_requisite_urls_found_in_stylesheets():
+    from src.core.page_requisites import css_requisite_urls
+    css = '''@import url("base.css"); @import 'theme.css';
+             @font-face { src: url(/fonts/inter.woff2) format("woff2"); }
+             .hero { background: url( "img/hero.jpg" ) } .x { background: url(data:image/gif;base64,R0) }'''
+    found = css_requisite_urls(css, 'http://cdn.test/css/site.css')
+    expected = ['http://cdn.test/css/base.css', 'http://cdn.test/css/theme.css',
+                'http://cdn.test/fonts/inter.woff2', 'http://cdn.test/css/img/hero.jpg']
+    result('requisites: CSS imports, fonts and images resolve against the stylesheet', found == expected, str(found))
+
+
+def test_issue_exclusion_pattern_types():
+    from src.core.issue_detector import matches_exclusion_pattern
+    # (url, pattern, should match)
+    cases = [
+        ('https://site.test/wp-admin/edit.php', '/wp-admin/*', True),       # path glob, as before
+        ('https://site.test/data/feed.json', '*.json', True),               # path glob, as before
+        ('https://site.test/wp-admin', '/wp-admin/*', False),
+        ('https://site.test/?s=shoes', '?s=*', True),                       # query parameter
+        ('https://site.test/page?lang=en&s=x', '?s=*', True),               # ...anywhere in the query
+        ('https://site.test/sale', '?s=*', False),
+        ('https://what3words.com/a.b.c', 'what3words.com', True),           # bare domain
+        ('https://map.what3words.com/x', 'what3words.com', True),           # ...and its subdomains
+        ('https://what3words.com.au/', 'what3words.com', False),            # ...but not lookalikes
+        ('https://what3words.com/a.b.c', 'https://what3words.com', True),   # scheme is ignored
+        ('https://what3words.com/x', 'what3words.com/*', True),             # domain plus path
+        ('https://other.test/what3words.com/x', 'what3words.com/*', False),
+        ('https://example.com/blog/post', 'example.com/blog/', True),       # prefix without a wildcard
+        ('https://example.com/shop', 'example.com/blog/', False),
+    ]
+    wrong = [(url, pattern) for url, pattern, expected in cases
+             if matches_exclusion_pattern(url, pattern) != expected]
+    result('issue exclusion: path, query, domain and domain/path patterns match as documented', not wrong, str(wrong))
+
+
+def test_excluded_link_targets_raise_no_link_issues():
+    """Issue #122: excluding what3words.com didn't stop broken-link issues about links to it."""
+    site_port, external_port = BASE_PORT + 42, BASE_PORT + 43
+    # The same external server under two hostnames: one excluded, one not
+    excluded_target = f'http://localhost:{external_port}/gone'
+    reported_target = f'http://127.0.0.1:{external_port}/also-gone'
+    external = serve(make_handler({}), external_port)
+    site = serve(make_handler({
+        '/': html(f'<a href="{excluded_target}">w3w</a> <a href="{reported_target}">x</a>'
+                  '<a href="/only-excluded">next</a>'),
+        '/only-excluded': html(f'<a href="{excluded_target}">w3w</a>'),
+    }), site_port)
+    try:
+        crawler = crawl(f'http://127.0.0.1:{site_port}/', issue_exclusion_patterns=['localhost'])
+    finally:
+        site.shutdown()
+        external.shutdown()
+    broken_link_issues = {i['url'].rsplit('/', 1)[-1] or 'home': i['details']
+                          for i in crawler.issue_detector.detected_issues if i['issue'] == 'Broken External Links'}
+    home = broken_link_issues.get('home', '')
+    result('issue exclusion: an excluded link target is left out of broken link issues',
+           reported_target in home and excluded_target not in home and 'only-excluded' not in broken_link_issues,
+           str(broken_link_issues))
+
+
+def test_word_count_is_page_content_only():
+    from bs4 import BeautifulSoup
+    from src.core.seo_extractor import SEOExtractor
+    content_words = 'Five real words of content'
+    page = f'''<html><head><style>.menu {{ color: red }}</style><title>t</title></head><body>
+      <header>Site name and tagline</header>
+      <nav><a href="/a">Home</a> <a href="/b">Products and services</a></nav>
+      <aside>Related posts sidebar</aside>
+      <main><p>{content_words}</p></main>
+      <template>Hidden template text</template><noscript>Enable JavaScript please</noscript>
+      <script>var menu = "lots of script words";</script>
+      <footer>Copyright footer links</footer>
+    </body></html>'''
+    result_row = {}
+    SEOExtractor.extract_basic_seo_data(BeautifulSoup(page, 'html.parser'), result_row)
+    expected_words = len(content_words.split())
+    result('word count: only page content counts, not scripts, styles, nav, header, footer or aside',
+           result_row.get('word_count') == expected_words and result_row.get('body_text') == content_words,
+           f"word_count={result_row.get('word_count')} body_text={result_row.get('body_text')!r}")
+
+
+def test_stylesheet_recognised_by_extension_when_served_generically():
+    from src.core.page_requisites import _is_stylesheet
+    result('requisites: a .css file sent as application/octet-stream still counts as a stylesheet',
+           _is_stylesheet('http://site.test/site.css?v=3', 'application/octet-stream')
+           and not _is_stylesheet('http://site.test/logo.png', 'image/png'))
+
+
+def test_warc_archives_each_page_requisite_once():
+    port, cdn_port = BASE_PORT + 34, BASE_PORT + 35
+    cdn = f'http://127.0.0.1:{cdn_port}'
+    page = ('<link rel="stylesheet" href="/site.css"><script src="/app.js"></script>'
+            f'<img src="/logo.png" srcset="/logo-2x.png 2x"><img src="{cdn}/cdn-photo.png">')
+    routes = {
+        '/': html(page + '<a href="/second">second</a>'),
+        '/second': html(page),
+        '/site.css': b'@font-face { src: url(/font.woff2) } body { background: url(/bg.png) }',
+        '/app.js': b'console.log(1)',
+        '/logo.png': png(), '/logo-2x.png': png(), '/bg.png': png(), '/font.woff2': b'wOF2',
+    }
+    cdn_hits = []
+    cdn_site = serve(make_handler({'/cdn-photo.png': png()}, hits=cdn_hits), cdn_port)
+    try:
+        crawler, archives = _crawl_into_temp_archive_dir(port, routes, archive_warc=True)
+        cdn_gets = [hit for hit in cdn_hits if hit.startswith('GET')]
+        crawler_without_archive, _ = _crawl_into_temp_archive_dir(port + 2, routes)
+    finally:
+        cdn_site.shutdown()
+    records = next(iter(archives.values()), [])
+    base = f'http://127.0.0.1:{port}'
+    archived = [r[1] for r in records if r[0] == 'response']
+    requisites = [f'{base}{p}' for p in ('/site.css', '/app.js', '/logo.png', '/logo-2x.png', '/bg.png', '/font.woff2')]
+    requisites.append(f'{cdn}/cdn-photo.png')
+
+    missing_or_repeated = {u: archived.count(u) for u in requisites if archived.count(u) != 1}
+    result('warc: each requisite of two pages is archived exactly once, CDN and CSS fonts included',
+           not missing_or_repeated and cdn_gets == ['GET /cdn-photo.png'], f'counts off: {missing_or_repeated}, cdn GETs: {cdn_gets}')
+
+    def crawled_paths(crawler_run, run_port):
+        return {(r.get('url') or '').replace(f':{run_port}', ':PORT') for r in crawler_run.crawl_results}
+    with_archive, without_archive = crawled_paths(crawler, port), crawled_paths(crawler_without_archive, port + 2)
+    result('warc: archiving adds no rows to the crawl results',
+           with_archive == without_archive, str(sorted(with_archive ^ without_archive)))
+
+
+def test_warc_skips_requisites_of_offsite_redirect_targets():
+    port, other_port = BASE_PORT + 40, BASE_PORT + 41
+    other = f'http://127.0.0.1:{other_port}'
+    other_hits = []
+    other_site = serve(make_handler({
+        '/repo': html('<script src="/heavy.js"></script>'),
+        '/heavy.js': b'console.log("off-site")',
+    }, hits=other_hits), other_port)
+    try:
+        _, archives = _crawl_into_temp_archive_dir(port, {
+            '/': html('<a href="/app">app</a>'),
+            '/app': (301, f'{other}/repo'),
+        }, archive_warc=True)
+    finally:
+        other_site.shutdown()
+    archived = [r[1] for r in next(iter(archives.values()), []) if r[0] == 'response']
+    result('warc: an off-site redirect target is archived, but not its assets',
+           f'{other}/repo' in archived and f'{other}/heavy.js' not in archived
+           and 'GET /heavy.js' not in other_hits, f'archived: {archived}')
+
+
+def test_warc_javascript_mode_archives_what_the_browser_loads():
+    if not _playwright_available():
+        result('warc js: pages and every network response are archived once', True, 'skipped, playwright not installed')
+        return
+    port = BASE_PORT + 37
+    # The image only exists once the page's JavaScript runs
+    page = ('<link rel="stylesheet" href="/site.css">'
+            '<script>var i = new Image(); i.src = "/dynamic.png"; document.body.appendChild(i);</script>')
+    routes = {
+        '/': html('<a href="/second">second</a>' + page),
+        '/second': html(page),
+        '/site.css': b'body { color: black }',
+        '/dynamic.png': png(),
+    }
+    _, archives = _crawl_into_temp_archive_dir(port, routes, archive_warc=True, enable_javascript=True,
+                                               js_wait_time=1, js_max_concurrent_pages=1, timeout=180)
+    records = next(iter(archives.values()), [])
+    base = f'http://127.0.0.1:{port}'
+    archived = [r[1] for r in records if r[0] == 'response']
+    expected_once = [f'{base}/', f'{base}/second', f'{base}/site.css', f'{base}/dynamic.png']
+    counts = {url: archived.count(url) for url in expected_once}
+    result('warc js: pages and every network response are archived once, script-loaded image included',
+           all(count == 1 for count in counts.values()), str(counts))
+
+
+def test_warc_setting_needs_the_javascript_tier():
+    from src.settings_manager import SettingsManager
+
+    def archiving_after_save(tier):
+        manager = SettingsManager(tier=tier)
+        manager.save_settings({**manager.get_settings(), 'archiveWarc': True})
+        return manager.get_crawler_config()['archive_warc']
+
+    by_tier = {tier: archiving_after_save(tier) for tier in ('guest', 'user', 'extra', 'admin')}
+    result('warc setting: only tiers that can use JavaScript rendering can turn archiving on',
+           by_tier == {'guest': False, 'user': False, 'extra': True, 'admin': True}, str(by_tier))
+
+
+class TempApp:
+    """The Flask app on a throwaway database and archive folder, with session-faked clients."""
+
+    def __enter__(self):
+        import tempfile
+        from src import auth_db, crawl_db
+        from src.core import warc_archiver
+        self._saved = (auth_db.DB_FILE, crawl_db.DB_FILE, warc_archiver.ARCHIVES_DIR, sys.argv)
+        self._tmp = tempfile.TemporaryDirectory()
+        auth_db.DB_FILE = crawl_db.DB_FILE = os.path.join(self._tmp.name, 'users.db')
+        warc_archiver.ARCHIVES_DIR = os.path.join(self._tmp.name, 'archives')
+        sys.argv = ['main.py']
+        import main
+        auth_db.init_db()  # main may already be imported, with its tables made in another database
+        self.app = main.app
+        return self
+
+    def client(self, user_id, session_id='session-x', tier='admin'):
+        client = self.app.test_client()
+        with client.session_transaction() as sess:
+            sess['user_id'], sess['username'], sess['tier'] = user_id, 'u', tier
+            if session_id is not None:
+                sess['session_id'] = session_id
+        return client
+
+    def __exit__(self, *exc):
+        from src import auth_db, crawl_db
+        from src.core import warc_archiver
+        auth_db.DB_FILE, crawl_db.DB_FILE, warc_archiver.ARCHIVES_DIR, sys.argv = self._saved
+        self._tmp.cleanup()
+
+
+def test_crawls_are_private_to_their_owner_and_guest_session():
+    """Issues #117 and #124: guests skipped the ownership check and could read or delete any crawl."""
+    from src import auth_db, crawl_db
+    with TempApp() as env:
+        _, _, owner_id = auth_db.create_user('owner', 'owner@example.com', 'password123')
+        user_crawl = crawl_db.create_crawl(owner_id, 'owner-session', 'https://site.test', 'site.test', {})
+        guest_crawl = crawl_db.create_crawl(None, 'guest-a', 'https://other.test', 'other.test', {})
+
+        intruders = {'another guest': env.client(None, 'guest-b', 'guest'),
+                     'a guest without a session id': env.client(None, None, 'guest')}
+        attempts = [('get', '/api/crawls/{id}'), ('post', '/api/crawls/{id}/load'),
+                    ('post', '/api/crawls/{id}/archive'), ('post', '/api/crawls/{id}/resume'),
+                    ('get', '/api/crawls/{id}/warc'), ('delete', '/api/crawls/{id}/delete')]
+        leaks = []
+        for who, client in intruders.items():
+            for crawl_id in (user_crawl, guest_crawl):
+                for method, path in attempts:
+                    status = getattr(client, method)(path.format(id=crawl_id)).status_code
+                    if status != 404:
+                        leaks.append(f'{who} {method.upper()} {path.format(id=crawl_id)} -> {status}')
+        both_still_exist = crawl_db.get_crawl_by_id(user_crawl) and crawl_db.get_crawl_by_id(guest_crawl)
+        result("crawls: other guests get 404 on every crawl endpoint and can't delete anything",
+               not leaks and bool(both_still_exist), '; '.join(leaks[:6]))
+
+        owner_sees = env.client(owner_id, 'owner-session').get(f'/api/crawls/{user_crawl}').status_code
+        guest_sees_own = env.client(None, 'guest-a', 'guest').get(f'/api/crawls/{guest_crawl}').status_code
+        result('crawls: the owner and the guest session that made a crawl can still open it',
+               owner_sees == 200 and guest_sees_own == 200, f'owner {owner_sees}, guest {guest_sees_own}')
+
+
+def test_warc_download_list_and_delete_endpoints():
+    from src import auth_db, crawl_db
+    from src.core import warc_archiver
+    with TempApp() as env:
+        _, _, owner_id = auth_db.create_user('owner', 'owner@example.com', 'password123')
+        _, _, other_id = auth_db.create_user('other', 'other@example.com', 'password123')
+        archived_crawl = crawl_db.create_crawl(owner_id, 'session-a', 'https://site.test', 'site.test', {})
+        plain_crawl = crawl_db.create_crawl(owner_id, 'session-b', 'https://site.test', 'site.test', {})
+        archive_path = warc_archiver.warc_path_for_crawl(archived_crawl)
+        warc_archiver.WarcArchiver(archive_path).write_response('https://site.test/', 200, [], b'<html></html>')
+        archive_bytes = open(archive_path, 'rb').read()
+
+        owner, other = env.client(owner_id), env.client(other_id)
+        download = owner.get(f'/api/crawls/{archived_crawl}/warc')
+        result('warc endpoint: the owner downloads the archive as a .warc.gz attachment',
+               download.status_code == 200 and download.data == archive_bytes
+               and '.warc.gz' in download.headers.get('Content-Disposition', ''), str(download.status_code))
+        result("warc endpoint: another user can't download it",
+               other.get(f'/api/crawls/{archived_crawl}/warc').status_code == 404)
+        result('warc endpoint: a crawl without an archive answers 404',
+               owner.get(f'/api/crawls/{plain_crawl}/warc').status_code == 404)
+
+        listed = {c['id']: c['has_warc'] for c in owner.get('/api/crawls/list').get_json()['crawls']}
+        result('warc endpoint: the crawl list says which crawls have an archive',
+               listed == {archived_crawl: True, plain_crawl: False}, str(listed))
+
+        owner.delete(f'/api/crawls/{archived_crawl}/delete')
+        result('warc endpoint: deleting a crawl deletes its archive', not os.path.exists(archive_path))
+
+
+# A host that can't resolve: the page only loads if the request really goes through the proxy
+PROXY_ONLY_URL = 'http://librecrawl-proxy-test.invalid/'
+PROXY_USER, PROXY_PASSWORD = 'crawler', 'p@ss word'
+PROXY_PAGE_TITLE = 'Served by the test proxy'
+
+
+def serve_auth_proxy(port, requested_urls):
+    """An HTTP proxy that demands Basic credentials and serves one page for any URL."""
+    import base64
+    expected = 'Basic ' + base64.b64encode(f'{PROXY_USER}:{PROXY_PASSWORD}'.encode()).decode()
+    page = f'<html><head><title>{PROXY_PAGE_TITLE}</title></head><body>ok</body></html>'.encode()
+
+    class Proxy(http.server.BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            # Browsers only send credentials after a 407 challenge
+            if self.headers.get('Proxy-Authorization') != expected:
+                self.send_response(407)
+                self.send_header('Proxy-Authenticate', 'Basic realm="test"')
+                self.send_header('Content-Length', '0')
+                self.end_headers()
+                return
+            requested_urls.append(self.path)
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/html')
+            self.send_header('Content-Length', str(len(page)))
+            self.end_headers()
+            self.wfile.write(page)
+
+    return serve(Proxy, port)
+
+
+def _crawl_through_proxy(port, **config):
+    from urllib.parse import quote
+    requested_urls = []
+    proxy = serve_auth_proxy(port, requested_urls)
+    proxy_url = f'http://{quote(PROXY_USER)}:{quote(PROXY_PASSWORD, safe="")}@127.0.0.1:{port}'
+    try:
+        crawler = crawl(PROXY_ONLY_URL, max_urls=1, enable_proxy=True, proxy_url=proxy_url, **config)
+    finally:
+        proxy.shutdown()
+    page = next((r for r in crawler.crawl_results if r.get('url') == PROXY_ONLY_URL), {})
+    return page, requested_urls
+
+
+def test_proxy_is_used_for_normal_crawling():
+    page, requested_urls = _crawl_through_proxy(BASE_PORT + 30)
+    result('requests crawl goes through the authenticated proxy',
+           page.get('title') == PROXY_PAGE_TITLE and PROXY_ONLY_URL in requested_urls,
+           f"title={page.get('title')!r} proxied={requested_urls}")
+
+
+def test_proxy_is_used_with_javascript_rendering():
+    if not _playwright_available():
+        result('javascript crawl goes through the authenticated proxy', True,
+               'skipped, playwright not installed')
+        return
+    page, requested_urls = _crawl_through_proxy(BASE_PORT + 31, enable_javascript=True,
+                                                js_wait_time=0, js_max_concurrent_pages=1, timeout=180)
+    result('javascript crawl goes through the authenticated proxy',
+           page.get('title') == PROXY_PAGE_TITLE and PROXY_ONLY_URL in requested_urls,
+           f"title={page.get('title')!r} proxied={requested_urls}")
 
 
 def _playwright_available():
@@ -1596,6 +2075,24 @@ TESTS = (
     test_canonicals_and_titles,
     test_headless_crawl_saves_the_same_rows_without_holding_them,
     test_saved_row_completion_is_linear,
+    test_proxy_is_used_for_normal_crawling,
+    test_proxy_is_used_with_javascript_rendering,
+    test_warc_archive_appends_across_resume,
+    test_warc_archive_survives_concurrent_writes,
+    test_warc_records_pages_and_redirect_hops,
+    test_warc_is_off_by_default,
+    test_page_requisite_urls_found_in_html,
+    test_css_requisite_urls_found_in_stylesheets,
+    test_stylesheet_recognised_by_extension_when_served_generically,
+    test_word_count_is_page_content_only,
+    test_issue_exclusion_pattern_types,
+    test_excluded_link_targets_raise_no_link_issues,
+    test_warc_archives_each_page_requisite_once,
+    test_warc_skips_requisites_of_offsite_redirect_targets,
+    test_warc_javascript_mode_archives_what_the_browser_loads,
+    test_warc_setting_needs_the_javascript_tier,
+    test_warc_download_list_and_delete_endpoints,
+    test_crawls_are_private_to_their_owner_and_guest_session,
 )
 
 

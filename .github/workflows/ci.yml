@@ -64,6 +64,9 @@ jobs:
     name: start-librecrawl.sh (macOS, Apple Silicon, Homebrew Python)
     runs-on: macos-latest
     timeout-minutes: 30
+    env:
+      # LibreCrawl's macOS default, clear of AirPlay on 5000
+      LIBRECRAWL_URL: http://localhost:5001/
     steps:
       - uses: actions/checkout@v4
 
@@ -94,6 +97,7 @@ jobs:
     timeout-minutes: 30
     env:
       PYTHON_ORG_VERSION: 3.15.2
+      LIBRECRAWL_URL: http://localhost:5001/
     steps:
       - uses: actions/checkout@v4
 
