@@ -50,6 +50,7 @@ LibreCrawl crawls websites and gives you detailed information about pages, links
 - 💾 **Multiple export formats** - CSV, Excel (XLSX), JSON, or XML
 - 🔍 **Issue detection** - Automated SEO issue identification
 - 🧩 **N-gram analysis** - Phrase frequency across body text, headings, titles, and inlink anchor text, with a CSV export
+- 🗄️ **Web archiving** - Save a crawl as a WARC file, with each page's CSS, scripts, images and fonts, and replay it later
 - ⚡ **Real-time crawling progress** with live statistics
 
 ## Getting started
@@ -368,6 +369,19 @@ For PageSpeed analysis, add a Google API key in Settings > Requests for higher r
 A proxy helps when a site blocks or rate-limits your IP, sits behind a WAF, or shows different content by country. In **Settings > Requests**, tick **Enable Proxy** and enter the proxy URL with its port, including credentials if your provider uses them, e.g. `http://username:password@proxy.example.com:8080`. In standard mode only admin accounts can change this setting. The proxy is used for normal crawling and for JavaScript rendering.
 
 Need proxies? Our featured sponsor [Byteful](https://byteful.com/?utm_source=github&utm_medium=github-sponsor&utm_campaign=librecrawl_github_sponsorship) supplies ethical residential, mobile, ISP, and datacenter proxies. Use code `LIBRECRAWL10` for 10% off residential proxies.
+
+### Saving a crawl as a web archive (WARC)
+
+Tick **Save pages as a web archive (WARC)** in Settings > Crawler before you start a crawl. Every page LibreCrawl fetches is saved in the standard WARC format used by the Internet Archive, together with what it needs to display: stylesheets, scripts, images, fonts (also those loaded from CDNs), and every redirect along the way. Files shared between pages are saved once.
+
+When the crawl is done, click **WARC** next to it in the crawl history to download it, then open the file in [ReplayWeb.page](https://replayweb.page) to browse the site as it was. It's handy for before-and-after snapshots of a site migration, or for keeping a copy of pages that may change or disappear.
+
+- **Normal crawling** saves the HTML plus the files the page references directly and those its stylesheets load.
+- **With JavaScript rendering on**, it saves everything the browser loads, including files that only the page's scripts request. Use this for sites that build their pages in JavaScript.
+- Archives use disk space and make the crawl slower, since every file is downloaded (the crawl delay, proxy, robots.txt and max file size settings all apply). Deleting the crawl deletes its archive.
+- In standard mode, the same accounts that can use JavaScript rendering can turn it on.
+
+Archives are stored in `data/archives/`. The idea came from Suricrasia Online's story [*I Found Evidence Of My House Spinning*](https://suricrasia.online/), framed as "a LibreCrawl archive of the page".
 
 ## Export formats
 
