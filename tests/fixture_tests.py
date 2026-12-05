@@ -1606,6 +1606,27 @@ def test_warc_archives_each_page_requisite_once():
            with_archive == without_archive, str(sorted(with_archive ^ without_archive)))
 
 
+def test_warc_skips_requisites_of_offsite_redirect_targets():
+    port, other_port = BASE_PORT + 40, BASE_PORT + 41
+    other = f'http://127.0.0.1:{other_port}'
+    other_hits = []
+    other_site = serve(make_handler({
+        '/repo': html('<script src="/heavy.js"></script>'),
+        '/heavy.js': b'console.log("off-site")',
+    }, hits=other_hits), other_port)
+    try:
+        _, archives = _crawl_into_temp_archive_dir(port, {
+            '/': html('<a href="/app">app</a>'),
+            '/app': (301, f'{other}/repo'),
+        }, archive_warc=True)
+    finally:
+        other_site.shutdown()
+    archived = [r[1] for r in next(iter(archives.values()), []) if r[0] == 'response']
+    result('warc: an off-site redirect target is archived, but not its assets',
+           f'{other}/repo' in archived and f'{other}/heavy.js' not in archived
+           and 'GET /heavy.js' not in other_hits, f'archived: {archived}')
+
+
 def test_warc_javascript_mode_archives_what_the_browser_loads():
     if not _playwright_available():
         result('warc js: pages and every network response are archived once', True, 'skipped, playwright not installed')
@@ -1799,6 +1820,7 @@ TESTS = (
     test_css_requisite_urls_found_in_stylesheets,
     test_stylesheet_recognised_by_extension_when_served_generically,
     test_warc_archives_each_page_requisite_once,
+    test_warc_skips_requisites_of_offsite_redirect_targets,
     test_warc_javascript_mode_archives_what_the_browser_loads,
     test_warc_setting_needs_the_javascript_tier,
     test_warc_download_list_and_delete_endpoints,

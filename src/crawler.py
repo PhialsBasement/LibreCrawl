@@ -1416,7 +1416,9 @@ class WebCrawler:
             # Only parse HTML content
             if 'text/html' in response.headers.get('content-type', ''):
                 soup = BeautifulSoup(response.content, 'html.parser')
-                self._archive_page_requisites(soup, final_url)
+                # An off-site redirect target is archived, but not its whole asset tree
+                if content_is_internal:
+                    self._archive_page_requisites(soup, final_url)
 
                 # Extract comprehensive data using SEO extractor
                 self.seo_extractor.extract_basic_seo_data(soup, result)
