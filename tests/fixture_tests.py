@@ -1415,6 +1415,67 @@ def test_canonicals_and_titles():
         srv.shutdown()
 
 
+def read_warc(path):
+    """(record type, target URI, HTTP headers, body) for every record in a WARC file."""
+    from warcio.archiveiterator import ArchiveIterator
+    records = []
+    with open(path, 'rb') as warc_file:
+        for record in ArchiveIterator(warc_file):
+            headers = dict(record.http_headers.headers) if record.http_headers else {}
+            records.append((record.rec_type, record.rec_headers.get_header('WARC-Target-URI'),
+                            headers, record.content_stream().read()))
+    return records
+
+
+def test_warc_archive_appends_across_resume():
+    import tempfile
+    from src.core.warc_archiver import WarcArchiver
+    page_body = b'<html><title>page</title></html>'
+    gzip_served_headers = [('Content-Type', 'text/html'), ('Content-Encoding', 'gzip'),
+                           ('Transfer-Encoding', 'chunked'), ('Content-Length', '20')]
+
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, 'crawl.warc.gz')
+        WarcArchiver(path).write_response('http://site.test/', 200, gzip_served_headers, page_body)
+        # A resumed crawl builds a new archiver on the same file
+        WarcArchiver(path).write_response('http://site.test/next', 404, [('Content-Type', 'text/html')], b'gone')
+        records = read_warc(path)
+
+    types = [r[0] for r in records]
+    result('warc: one warcinfo first, then one response per write, across a resume',
+           types == ['warcinfo', 'response', 'response'], str(types))
+    first_headers, first_body = records[1][2], records[1][3]
+    result('warc: decoded body is stored as-is, with no encoding headers',
+           first_body == page_body and 'Content-Encoding' not in first_headers
+           and 'Transfer-Encoding' not in first_headers
+           and first_headers.get('Content-Length') == str(len(page_body)), str(first_headers))
+
+
+def test_warc_archive_survives_concurrent_writes():
+    import tempfile
+    from src.core.warc_archiver import WarcArchiver
+    writer_threads, records_per_thread = 8, 50
+
+    with tempfile.TemporaryDirectory() as tmp:
+        archiver = WarcArchiver(os.path.join(tmp, 'crawl.warc.gz'))
+
+        def write_batch(thread_index):
+            for i in range(records_per_thread):
+                archiver.write_response(f'http://site.test/{thread_index}/{i}', 200, [], f'{thread_index}-{i}'.encode())
+
+        threads = [threading.Thread(target=write_batch, args=(t,)) for t in range(writer_threads)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        responses = [r for r in read_warc(archiver.path) if r[0] == 'response']
+
+    expected = writer_threads * records_per_thread
+    bodies_match = all(r[3] == r[1].removeprefix('http://site.test/').replace('/', '-').encode() for r in responses)
+    result(f'warc: {expected} records from {writer_threads} threads are all readable and intact',
+           len(responses) == expected and bodies_match, f'{len(responses)} records')
+
+
 # A host that can't resolve: the page only loads if the request really goes through the proxy
 PROXY_ONLY_URL = 'http://librecrawl-proxy-test.invalid/'
 PROXY_USER, PROXY_PASSWORD = 'crawler', 'p@ss word'
@@ -1515,6 +1576,8 @@ TESTS = (
     test_canonicals_and_titles,
     test_proxy_is_used_for_normal_crawling,
     test_proxy_is_used_with_javascript_rendering,
+    test_warc_archive_appends_across_resume,
+    test_warc_archive_survives_concurrent_writes,
 )
 
 

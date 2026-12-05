@@ -1,0 +1,61 @@
+"""Writes fetched responses into a gzipped WARC file, for replay in tools like ReplayWeb.page."""
+import io
+import os
+import threading
+from http.client import responses as HTTP_REASONS
+
+from warcio.statusandheaders import StatusAndHeaders
+from warcio.warcwriter import WARCWriter
+
+ARCHIVES_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+                            'data', 'archives')
+
+# Describe the stored body as-is: it is already decoded and not chunked
+_DECODED_BODY_HEADERS = {'content-encoding', 'transfer-encoding', 'content-length'}
+
+
+class WarcArchiver:
+    """Appends records to one .warc.gz file, safe to call from several crawl threads.
+
+    The file is opened per write, so a crawl that is stopped and resumed keeps
+    appending to the same archive without any handle to manage.
+    """
+
+    def __init__(self, path, warcinfo=None):
+        self.path = path
+        self.warcinfo = warcinfo or {}
+        self._lock = threading.Lock()
+
+    def write_response(self, url, status_code, headers, body, decoded=True):
+        """Record one HTTP response.
+
+        headers: (name, value) pairs as received.
+        decoded: the body was already decompressed and de-chunked by the client,
+        so the encoding headers no longer describe it and are replaced.
+        """
+        if not url or not isinstance(status_code, int):
+            return
+        body = body or b''
+        header_list = [(str(name), str(value)) for name, value in (headers or [])]
+        if decoded:
+            header_list = [(n, v) for n, v in header_list if n.lower() not in _DECODED_BODY_HEADERS]
+            header_list.append(('Content-Length', str(len(body))))
+
+        status_line = f'{status_code} {HTTP_REASONS.get(status_code, "Unknown")}'
+        http_headers = StatusAndHeaders(status_line, header_list, protocol='HTTP/1.1')
+
+        with self._lock, self._open() as warc_file:
+            writer = WARCWriter(warc_file, gzip=True)
+            record = writer.create_warc_record(url, 'response', payload=io.BytesIO(body),
+                                               length=len(body), http_headers=http_headers)
+            writer.write_record(record)
+
+    def _open(self):
+        """Open for appending, writing the warcinfo record first when the file is new."""
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        is_new = not os.path.exists(self.path) or os.path.getsize(self.path) == 0
+        warc_file = open(self.path, 'ab')
+        if is_new:
+            writer = WARCWriter(warc_file, gzip=True)
+            writer.write_record(writer.create_warcinfo_record(os.path.basename(self.path), self.warcinfo))
+        return warc_file
