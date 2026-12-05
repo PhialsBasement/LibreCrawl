@@ -1373,7 +1373,6 @@ def list_crawls():
 def get_crawl(crawl_id):
     """Get complete crawl data by ID"""
     try:
-        user_id = session.get('user_id')
         from src.crawl_db import get_crawl_by_id, load_crawled_urls, load_crawl_links, load_crawl_issues
 
         # Get crawl metadata
@@ -1381,9 +1380,9 @@ def get_crawl(crawl_id):
         if not crawl:
             return jsonify({'success': False, 'error': 'Crawl not found'}), 404
 
-        # Check ownership (guests have user_id = None)
-        if user_id and crawl.get('user_id') != user_id:
-            return jsonify({'success': False, 'error': 'Unauthorized'}), 403
+        # Owners only; a guest sees only the crawls of its own session
+        if not _can_access_crawl(crawl):
+            return jsonify({'success': False, 'error': 'Crawl not found'}), 404
 
         # Load all data
         urls = load_crawled_urls(crawl_id)
@@ -1407,7 +1406,6 @@ def get_crawl(crawl_id):
 def load_crawl_into_session(crawl_id):
     """Load a historical crawl into the current session"""
     try:
-        user_id = session.get('user_id')
         from src.crawl_db import get_crawl_by_id, load_crawled_urls, load_crawl_links, load_crawl_issues
 
         # Get crawl metadata
@@ -1416,8 +1414,8 @@ def load_crawl_into_session(crawl_id):
             return jsonify({'success': False, 'error': 'Crawl not found'}), 404
 
         # Check ownership
-        if user_id and crawl.get('user_id') != user_id:
-            return jsonify({'success': False, 'error': 'Unauthorized'}), 403
+        if not _can_access_crawl(crawl):
+            return jsonify({'success': False, 'error': 'Crawl not found'}), 404
 
         # Get current crawler instance
         crawler = get_or_create_crawler()
@@ -1465,6 +1463,10 @@ def resume_crawl_endpoint(crawl_id):
             crawler.config['demo_mode'] = True
             crawler.config['demo_memory_limit_bytes'] = int(1.5 * 1024 * 1024 * 1024)
 
+        from src.crawl_db import get_crawl_by_id
+        if not _can_access_crawl(get_crawl_by_id(crawl_id)):
+            return jsonify({'success': False, 'error': 'Crawl not found'}), 404
+
         # Resume from database
         success, message = crawler.resume_from_database(crawl_id, user_id=user_id, session_id=session_id)
 
@@ -1482,16 +1484,15 @@ def resume_crawl_endpoint(crawl_id):
 def delete_crawl_endpoint(crawl_id):
     """Delete a crawl and all associated data"""
     try:
-        user_id = session.get('user_id')
         from src.crawl_db import delete_crawl, get_crawl_by_id
 
-        # Verify ownership
+        # Owners only; a guest sees only the crawls of its own session
         crawl = get_crawl_by_id(crawl_id)
         if not crawl:
             return jsonify({'success': False, 'error': 'Crawl not found'}), 404
 
-        if user_id and crawl.get('user_id') != user_id:
-            return jsonify({'success': False, 'error': 'Unauthorized'}), 403
+        if not _can_access_crawl(crawl):
+            return jsonify({'success': False, 'error': 'Crawl not found'}), 404
 
         success = delete_crawl(crawl_id)
         if success and os.path.isfile(warc_path_for_crawl(crawl_id)):
@@ -1506,7 +1507,7 @@ def download_crawl_warc(crawl_id):
     """Download the web archive saved during a crawl, for its owner only."""
     from src.crawl_db import get_crawl_by_id
     crawl = get_crawl_by_id(crawl_id)
-    if not crawl or crawl.get('user_id') != session.get('user_id'):
+    if not _can_access_crawl(crawl):
         return jsonify({'success': False, 'error': 'Crawl not found'}), 404
 
     path = warc_path_for_crawl(crawl_id)
@@ -1521,16 +1522,15 @@ def download_crawl_warc(crawl_id):
 def archive_crawl(crawl_id):
     """Archive crawl (mark as archived but keep data)"""
     try:
-        user_id = session.get('user_id')
         from src.crawl_db import set_crawl_status, get_crawl_by_id
 
-        # Verify ownership
+        # Owners only; a guest sees only the crawls of its own session
         crawl = get_crawl_by_id(crawl_id)
         if not crawl:
             return jsonify({'success': False, 'error': 'Crawl not found'}), 404
 
-        if user_id and crawl.get('user_id') != user_id:
-            return jsonify({'success': False, 'error': 'Unauthorized'}), 403
+        if not _can_access_crawl(crawl):
+            return jsonify({'success': False, 'error': 'Crawl not found'}), 404
 
         success = set_crawl_status(crawl_id, 'archived')
         return jsonify({'success': success, 'message': 'Crawl archived successfully' if success else 'Failed to archive crawl'})
@@ -1578,7 +1578,8 @@ def _can_access_crawl(crawl):
     user_id = session.get('user_id')
     if user_id:
         return crawl.get('user_id') == user_id
-    return crawl.get('session_id') == session.get('session_id')
+    session_id = session.get('session_id')
+    return bool(session_id) and crawl.get('session_id') == session_id
 
 @app.route('/api/crawls/compare')
 @login_required

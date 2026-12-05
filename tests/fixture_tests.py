@@ -1665,18 +1665,72 @@ def test_warc_setting_needs_the_javascript_tier():
            by_tier == {'guest': False, 'user': False, 'extra': True, 'admin': True}, str(by_tier))
 
 
-def test_warc_download_list_and_delete_endpoints():
-    import tempfile
-    from src import auth_db, crawl_db
-    from src.core import warc_archiver
-    saved = (auth_db.DB_FILE, crawl_db.DB_FILE, warc_archiver.ARCHIVES_DIR, sys.argv)
-    tmp = tempfile.TemporaryDirectory()
-    try:
-        auth_db.DB_FILE = crawl_db.DB_FILE = os.path.join(tmp.name, 'users.db')
-        warc_archiver.ARCHIVES_DIR = os.path.join(tmp.name, 'archives')
+class TempApp:
+    """The Flask app on a throwaway database and archive folder, with session-faked clients."""
+
+    def __enter__(self):
+        import tempfile
+        from src import auth_db, crawl_db
+        from src.core import warc_archiver
+        self._saved = (auth_db.DB_FILE, crawl_db.DB_FILE, warc_archiver.ARCHIVES_DIR, sys.argv)
+        self._tmp = tempfile.TemporaryDirectory()
+        auth_db.DB_FILE = crawl_db.DB_FILE = os.path.join(self._tmp.name, 'users.db')
+        warc_archiver.ARCHIVES_DIR = os.path.join(self._tmp.name, 'archives')
         sys.argv = ['main.py']
         import main
         auth_db.init_db()  # main may already be imported, with its tables made in another database
+        self.app = main.app
+        return self
+
+    def client(self, user_id, session_id='session-x', tier='admin'):
+        client = self.app.test_client()
+        with client.session_transaction() as sess:
+            sess['user_id'], sess['username'], sess['tier'] = user_id, 'u', tier
+            if session_id is not None:
+                sess['session_id'] = session_id
+        return client
+
+    def __exit__(self, *exc):
+        from src import auth_db, crawl_db
+        from src.core import warc_archiver
+        auth_db.DB_FILE, crawl_db.DB_FILE, warc_archiver.ARCHIVES_DIR, sys.argv = self._saved
+        self._tmp.cleanup()
+
+
+def test_crawls_are_private_to_their_owner_and_guest_session():
+    """Issues #117 and #124: guests skipped the ownership check and could read or delete any crawl."""
+    from src import auth_db, crawl_db
+    with TempApp() as env:
+        _, _, owner_id = auth_db.create_user('owner', 'owner@example.com', 'password123')
+        user_crawl = crawl_db.create_crawl(owner_id, 'owner-session', 'https://site.test', 'site.test', {})
+        guest_crawl = crawl_db.create_crawl(None, 'guest-a', 'https://other.test', 'other.test', {})
+
+        intruders = {'another guest': env.client(None, 'guest-b', 'guest'),
+                     'a guest without a session id': env.client(None, None, 'guest')}
+        attempts = [('get', '/api/crawls/{id}'), ('post', '/api/crawls/{id}/load'),
+                    ('post', '/api/crawls/{id}/archive'), ('post', '/api/crawls/{id}/resume'),
+                    ('get', '/api/crawls/{id}/warc'), ('delete', '/api/crawls/{id}/delete')]
+        leaks = []
+        for who, client in intruders.items():
+            for crawl_id in (user_crawl, guest_crawl):
+                for method, path in attempts:
+                    status = getattr(client, method)(path.format(id=crawl_id)).status_code
+                    if status != 404:
+                        leaks.append(f'{who} {method.upper()} {path.format(id=crawl_id)} -> {status}')
+        both_still_exist = crawl_db.get_crawl_by_id(user_crawl) and crawl_db.get_crawl_by_id(guest_crawl)
+        result("crawls: other guests get 404 on every crawl endpoint and can't delete anything",
+               not leaks and bool(both_still_exist), '; '.join(leaks[:6]))
+
+        owner_sees = env.client(owner_id, 'owner-session').get(f'/api/crawls/{user_crawl}').status_code
+        guest_sees_own = env.client(None, 'guest-a', 'guest').get(f'/api/crawls/{guest_crawl}').status_code
+        result('crawls: the owner and the guest session that made a crawl can still open it',
+               owner_sees == 200 and guest_sees_own == 200, f'owner {owner_sees}, guest {guest_sees_own}')
+
+
+def test_warc_download_list_and_delete_endpoints():
+    from src import auth_db, crawl_db
+    from src.core import warc_archiver
+    with TempApp() as env:
         _, _, owner_id = auth_db.create_user('owner', 'owner@example.com', 'password123')
         _, _, other_id = auth_db.create_user('other', 'other@example.com', 'password123')
         archived_crawl = crawl_db.create_crawl(owner_id, 'session-a', 'https://site.test', 'site.test', {})
@@ -1685,13 +1739,7 @@ def test_warc_download_list_and_delete_endpoints():
         warc_archiver.WarcArchiver(archive_path).write_response('https://site.test/', 200, [], b'<html></html>')
         archive_bytes = open(archive_path, 'rb').read()
 
-        def client_for(user_id):
-            client = main.app.test_client()
-            with client.session_transaction() as sess:
-                sess['user_id'], sess['username'], sess['tier'] = user_id, 'u', 'admin'
-            return client
-
-        owner, other = client_for(owner_id), client_for(other_id)
+        owner, other = env.client(owner_id), env.client(other_id)
         download = owner.get(f'/api/crawls/{archived_crawl}/warc')
         result('warc endpoint: the owner downloads the archive as a .warc.gz attachment',
                download.status_code == 200 and download.data == archive_bytes
@@ -1707,9 +1755,6 @@ def test_warc_download_list_and_delete_endpoints():
 
         owner.delete(f'/api/crawls/{archived_crawl}/delete')
         result('warc endpoint: deleting a crawl deletes its archive', not os.path.exists(archive_path))
-    finally:
-        auth_db.DB_FILE, crawl_db.DB_FILE, warc_archiver.ARCHIVES_DIR, sys.argv = saved
-        tmp.cleanup()
 
 
 # A host that can't resolve: the page only loads if the request really goes through the proxy
@@ -1824,6 +1869,7 @@ TESTS = (
     test_warc_javascript_mode_archives_what_the_browser_loads,
     test_warc_setting_needs_the_javascript_tier,
     test_warc_download_list_and_delete_endpoints,
+    test_crawls_are_private_to_their_owner_and_guest_session,
 )
 
 
