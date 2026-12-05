@@ -1,6 +1,5 @@
 """Finds and archives the files a page needs to render: stylesheets, scripts, images and fonts."""
 import re
-import threading
 from urllib.parse import urldefrag, urljoin, urlsplit
 
 import requests
@@ -88,8 +87,6 @@ class RequisiteArchiver:
         self.wait_turn = wait_turn
         self.timeout = timeout
         self.max_bytes = max_bytes
-        self._claimed = set()
-        self._lock = threading.Lock()
 
     def archive_for_page(self, soup, page_url):
         for url in page_requisite_urls(soup, page_url):
@@ -99,17 +96,9 @@ class RequisiteArchiver:
             for nested_url in css_requisite_urls(fetched[1].decode('utf-8', 'replace'), url):
                 self._archive(nested_url)
 
-    def _claim(self, url):
-        """True the first time a URL is seen in this crawl."""
-        with self._lock:
-            if url in self._claimed:
-                return False
-            self._claimed.add(url)
-            return True
-
     def _archive(self, url):
         """Fetch and record one requisite; returns (content type, body) or None if skipped."""
-        if not self._claim(url) or not self.fetch_allowed(url):
+        if not self.archiver.claim(url) or not self.fetch_allowed(url):
             return None
         self.wait_turn()
         try:

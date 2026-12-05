@@ -525,6 +525,8 @@ class WebCrawler:
                 timeout=self.config['timeout'],
                 max_bytes=self.config.get('max_file_size') or None,
             )
+        if self.js_renderer:
+            self.js_renderer.archiver = self.warc_archiver
 
     def _create_warc_archiver(self):
         """One archive per crawl, named after its database id when it has one."""

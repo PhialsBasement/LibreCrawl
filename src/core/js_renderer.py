@@ -36,6 +36,8 @@ class JavaScriptRenderer:
         self.browser = None
         self.page_pool = []
         self.pool_lock = threading.Lock()
+        # Set by the crawler when archiving: every network response of a page goes to the WARC
+        self.archiver = None
 
     async def initialize(self):
         """Initialize Playwright browser and page pool"""
@@ -161,10 +163,20 @@ class JavaScriptRenderer:
         """
         page = None
         empty_timing = {'response_ms': 0.0, 'render_ms': 0.0}
+        captured_responses = []
+        capturing = False
+
+        # A plain function: Playwright can't attach its bookkeeping to built-ins like list.append
+        def capture(response):
+            captured_responses.append(response)
+
         try:
             page = await self.get_page()
             if not page:
                 return None, 0, "No JavaScript page available", None, empty_timing
+            if self.archiver:
+                page.on('response', capture)
+                capturing = True
 
             # Navigate to the page
             try:
@@ -182,6 +194,7 @@ class JavaScriptRenderer:
 
                 # Get the rendered HTML content
                 html_content = await page.content()
+                await self._archive_responses(captured_responses)
                 status_code = response.status if response else 200
                 render_ms = (time.monotonic() - started) * 1000
 
@@ -204,7 +217,32 @@ class JavaScriptRenderer:
 
         finally:
             if page:
+                if capturing:
+                    page.remove_listener('response', capture)
                 await self.return_page(page)
+
+    async def _archive_responses(self, responses):
+        """Write each captured response the crawl hasn't archived yet."""
+        max_bytes = self.config.get('max_file_size') or None
+        for response in responses:
+            if not self.archiver:
+                return
+            if not response.url.startswith(('http://', 'https://')) or not self.archiver.claim(response.url):
+                continue
+            body = b''
+            if not 300 <= response.status < 400:
+                try:
+                    body = await response.body()
+                except Exception:
+                    continue  # Body gone, e.g. an aborted or evicted request
+            if max_bytes and len(body) > max_bytes:
+                continue
+            headers = [(h['name'], h['value']) for h in await response.headers_array()]
+            try:
+                self.archiver.write_response(response.url, response.status, headers, body)
+            except OSError as e:
+                print(f"Web archive disabled for this crawl, writing failed: {e}")
+                self.archiver = None
 
     def should_use_javascript(self, url):
         """Determine if a URL should use JavaScript rendering"""

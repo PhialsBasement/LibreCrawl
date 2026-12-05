@@ -1606,6 +1606,31 @@ def test_warc_archives_each_page_requisite_once():
            with_archive == without_archive, str(sorted(with_archive ^ without_archive)))
 
 
+def test_warc_javascript_mode_archives_what_the_browser_loads():
+    if not _playwright_available():
+        result('warc js: pages and every network response are archived once', True, 'skipped, playwright not installed')
+        return
+    port = BASE_PORT + 37
+    # The image only exists once the page's JavaScript runs
+    page = ('<link rel="stylesheet" href="/site.css">'
+            '<script>var i = new Image(); i.src = "/dynamic.png"; document.body.appendChild(i);</script>')
+    routes = {
+        '/': html('<a href="/second">second</a>' + page),
+        '/second': html(page),
+        '/site.css': b'body { color: black }',
+        '/dynamic.png': png(),
+    }
+    _, archives = _crawl_into_temp_archive_dir(port, routes, archive_warc=True, enable_javascript=True,
+                                               js_wait_time=1, js_max_concurrent_pages=1, timeout=180)
+    records = next(iter(archives.values()), [])
+    base = f'http://127.0.0.1:{port}'
+    archived = [r[1] for r in records if r[0] == 'response']
+    expected_once = [f'{base}/', f'{base}/second', f'{base}/site.css', f'{base}/dynamic.png']
+    counts = {url: archived.count(url) for url in expected_once}
+    result('warc js: pages and every network response are archived once, script-loaded image included',
+           all(count == 1 for count in counts.values()), str(counts))
+
+
 def test_warc_setting_needs_the_javascript_tier():
     from src.settings_manager import SettingsManager
 
@@ -1774,6 +1799,7 @@ TESTS = (
     test_css_requisite_urls_found_in_stylesheets,
     test_stylesheet_recognised_by_extension_when_served_generically,
     test_warc_archives_each_page_requisite_once,
+    test_warc_javascript_mode_archives_what_the_browser_loads,
     test_warc_setting_needs_the_javascript_tier,
     test_warc_download_list_and_delete_endpoints,
 )

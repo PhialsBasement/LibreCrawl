@@ -30,6 +30,15 @@ class WarcArchiver:
         self.path = path
         self.warcinfo = warcinfo or {}
         self._lock = threading.Lock()
+        self._claimed = set()
+
+    def claim(self, url):
+        """True the first time a URL is claimed, so shared assets are archived once per crawl."""
+        with self._lock:
+            if url in self._claimed:
+                return False
+            self._claimed.add(url)
+            return True
 
     def write_response(self, url, status_code, headers, body, decoded=True):
         """Record one HTTP response.
