@@ -1493,6 +1493,11 @@ def resume_crawl_endpoint(crawl_id):
         user_id = session.get('user_id')
         session_id = session.get('session_id')
 
+        # Ownership first, so a stranger can't learn a crawl's size from the 413
+        from src.crawl_db import get_crawl_by_id
+        if not _can_access_crawl(get_crawl_by_id(crawl_id)):
+            return jsonify({'success': False, 'error': 'Crawl not found'}), 404
+
         too_large = crawl_too_large_to_load(crawl_id)
         if too_large:
             return too_large
@@ -1504,10 +1509,6 @@ def resume_crawl_endpoint(crawl_id):
         if DEMO_MODE:
             crawler.config['demo_mode'] = True
             crawler.config['demo_memory_limit_bytes'] = int(1.5 * 1024 * 1024 * 1024)
-
-        from src.crawl_db import get_crawl_by_id
-        if not _can_access_crawl(get_crawl_by_id(crawl_id)):
-            return jsonify({'success': False, 'error': 'Crawl not found'}), 404
 
         # Resume from database
         success, message = crawler.resume_from_database(crawl_id, user_id=user_id, session_id=session_id)

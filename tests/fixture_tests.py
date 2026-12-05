@@ -1939,6 +1939,19 @@ def test_crawls_are_private_to_their_owner_and_guest_session():
         result("crawls: other guests get 404 on every crawl endpoint and can't delete anything",
                not leaks and bool(both_still_exist), '; '.join(leaks[:6]))
 
+        import main
+        saved_limit, main.LOAD_MAX_ROWS = main.LOAD_MAX_ROWS, -1  # every crawl counts as too large
+        try:
+            stranger = intruders['another guest']
+            size_leaks = [f'{method.upper()} {path} -> {status}' for method, path in
+                          (('get', f'/api/crawls/{user_crawl}'), ('post', f'/api/crawls/{user_crawl}/load'),
+                           ('post', f'/api/crawls/{user_crawl}/resume'))
+                          if (status := getattr(stranger, method)(path).status_code) != 404]
+        finally:
+            main.LOAD_MAX_ROWS = saved_limit
+        result("crawls: a stranger gets 404 before the size limit, so a 413 can't reveal a crawl's size",
+               not size_leaks, '; '.join(size_leaks))
+
         owner_sees = env.client(owner_id, 'owner-session').get(f'/api/crawls/{user_crawl}').status_code
         guest_sees_own = env.client(None, 'guest-a', 'guest').get(f'/api/crawls/{guest_crawl}').status_code
         result('crawls: the owner and the guest session that made a crawl can still open it',
