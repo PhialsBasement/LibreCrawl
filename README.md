@@ -156,6 +156,19 @@ ZOHO_REDIRECT_URI=https://your-host/auth/zoho/callback
 See `.env.example` for what each option does.
 
 
+#### Pre-built Docker image
+
+Every release is published to GitHub's container registry, so you can skip the build:
+
+```bash
+docker run -d --name librecrawl --shm-size=2g \
+  -p 127.0.0.1:5000:5000 -v ./data:/app/data \
+  -e LOCAL_MODE=true \
+  ghcr.io/phialsbasement/librecrawl:latest
+```
+
+Use a release tag such as `:v2.62` instead of `:latest` to pin a version. `LOCAL_MODE=true` skips accounts, so only use it with the port bound to `127.0.0.1` as above. For a server, leave it out (standard mode with login) and set `SECRET_KEY`.
+
 #### Option 2: Python
 
 - Python 3.11 or later
