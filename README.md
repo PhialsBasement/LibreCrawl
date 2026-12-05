@@ -167,7 +167,7 @@ docker run -d --name librecrawl --shm-size=2g \
   ghcr.io/phialsbasement/librecrawl:latest
 ```
 
-Use a release tag such as `:v2.62` instead of `:latest` to pin a version. `LOCAL_MODE=true` skips accounts, so only use it with the port bound to `127.0.0.1` as above. For a server, leave it out (standard mode with login) and set `SECRET_KEY`.
+Use a release tag such as `:v2.70` instead of `:latest` to pin a version. `LOCAL_MODE=true` skips accounts, so only use it with the port bound to `127.0.0.1` as above. For a server, leave it out (standard mode with login) and set `SECRET_KEY`.
 
 #### Option 2: Python
 
