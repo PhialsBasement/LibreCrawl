@@ -56,6 +56,7 @@ async function openDashboard() {
                     <td style="white-space: nowrap;">
                         <button class="btn btn-primary" style="margin-right: 5px; padding: 6px 12px; font-size: 13px;" onclick="loadCrawlFromDashboard(${crawl.id})">Load</button>
                         ${['paused', 'failed', 'running', 'stopped'].includes(status) ? `<button class="btn btn-secondary" style="margin-right: 5px; padding: 6px 12px; font-size: 13px;" onclick="resumeCrawlFromDashboard(${crawl.id})">Resume</button>` : ''}
+                        ${crawl.has_warc ? `<a class="btn btn-secondary" style="margin-right: 5px; padding: 6px 12px; font-size: 13px;" href="/api/crawls/${crawl.id}/warc" title="Web archive: open it in replayweb.page">WARC</a>` : ''}
                         <button class="btn btn-danger" style="padding: 6px 12px; font-size: 13px;" onclick="deleteCrawlFromDashboard(${crawl.id})">Delete</button>
                     </td>
                 </tr>

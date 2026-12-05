@@ -24,7 +24,7 @@ sys.stderr.reconfigure(encoding='utf-8', errors='replace')
 from dotenv import load_dotenv
 load_dotenv()
 
-from flask import Flask, render_template, request, jsonify, session, redirect, url_for
+from flask import Flask, render_template, request, jsonify, session, redirect, url_for, send_file
 from flask_compress import Compress
 from functools import wraps
 from src.crawler import WebCrawler
@@ -38,6 +38,7 @@ NGRAM_EXPORT_FIELDS = [
 from src.auth_db import init_db, create_user, authenticate_user, get_user_by_id, log_guest_crawl, get_guest_crawls_last_24h, verify_user, set_user_tier, create_verification_token, verify_token, get_user_by_email, get_or_create_zoho_user, get_user_settings, save_user_settings, claim_first_admin
 from src.email_service import send_verification_email, send_welcome_email, is_email_configured
 from src.zoho_oauth import ZohoOAuthConfig, ZohoOAuthError
+from src.core.warc_archiver import warc_path_for_crawl
 
 # Parse command line arguments
 parser = argparse.ArgumentParser(description='LibreCrawl - SEO Spider Tool')
@@ -1356,6 +1357,8 @@ def list_crawls():
 
         crawls = get_user_crawls(user_id, limit=limit, offset=offset, status_filter=status_filter)
         total_count = get_crawl_count(user_id)
+        for crawl in crawls:
+            crawl['has_warc'] = os.path.isfile(warc_path_for_crawl(crawl['id']))
 
         return jsonify({
             'success': True,
@@ -1491,9 +1494,27 @@ def delete_crawl_endpoint(crawl_id):
             return jsonify({'success': False, 'error': 'Unauthorized'}), 403
 
         success = delete_crawl(crawl_id)
+        if success and os.path.isfile(warc_path_for_crawl(crawl_id)):
+            os.remove(warc_path_for_crawl(crawl_id))
         return jsonify({'success': success, 'message': 'Crawl deleted successfully' if success else 'Failed to delete crawl'})
     except Exception as e:
         return jsonify({'success': False, 'error': str(e)})
+
+@app.route('/api/crawls/<int:crawl_id>/warc')
+@login_required
+def download_crawl_warc(crawl_id):
+    """Download the web archive saved during a crawl, for its owner only."""
+    from src.crawl_db import get_crawl_by_id
+    crawl = get_crawl_by_id(crawl_id)
+    if not crawl or crawl.get('user_id') != session.get('user_id'):
+        return jsonify({'success': False, 'error': 'Crawl not found'}), 404
+
+    path = warc_path_for_crawl(crawl_id)
+    if not os.path.isfile(path):
+        return jsonify({'success': False, 'error': 'This crawl has no web archive'}), 404
+    domain = re.sub(r'[^A-Za-z0-9.-]', '_', crawl.get('base_domain') or 'site')
+    return send_file(path, mimetype='application/warc', as_attachment=True,
+                     download_name=f'librecrawl-{domain}-{crawl_id}.warc.gz')
 
 @app.route('/api/crawls/<int:crawl_id>/archive', methods=['POST'])
 @login_required

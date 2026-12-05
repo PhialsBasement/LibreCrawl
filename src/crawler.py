@@ -152,7 +152,7 @@ from src.core.memory_monitor import MemoryMonitor
 from src.core.memory_profiler import UserMemoryTracker
 from src.core.event_log import CrawlEventLog
 from src.core.custom_extractor import CustomExtractor
-from src.core.warc_archiver import WarcArchiver, ARCHIVES_DIR
+from src.core.warc_archiver import WarcArchiver, ARCHIVES_DIR, warc_path_for_crawl
 from src.core.page_requisites import RequisiteArchiver
 from src.core.crawl_analysis import CrawlAnalyzer, ANALYSIS_ISSUES, apply_indexability
 from src.core.link_manager import normalize_url
@@ -528,8 +528,11 @@ class WebCrawler:
 
     def _create_warc_archiver(self):
         """One archive per crawl, named after its database id when it has one."""
-        name = f'crawl-{self.crawl_id}' if self.crawl_id else f'crawl-unsaved-{int(time.time())}'
-        return WarcArchiver(os.path.join(ARCHIVES_DIR, f'{name}.warc.gz'), warcinfo={
+        if self.crawl_id:
+            path = warc_path_for_crawl(self.crawl_id, ARCHIVES_DIR)
+        else:
+            path = os.path.join(ARCHIVES_DIR, f'crawl-unsaved-{int(time.time())}.warc.gz')
+        return WarcArchiver(path, warcinfo={
             'software': 'LibreCrawl',
             'format': 'WARC File Format 1.1',
             'isPartOf': self.start_url or self.base_url or '',

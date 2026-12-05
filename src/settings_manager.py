@@ -49,7 +49,9 @@ class SettingsManager:
             # Custom CSS tab
             'customCSS',
             # Extraction tab
-            'customExtractors'
+            'customExtractors',
+            # Crawler tab, but writes to disk like JavaScript rendering loads the server
+            'archiveWarc'
         ]
 
         # admin: all settings including Advanced tab
@@ -81,6 +83,7 @@ class SettingsManager:
             'crawlDelay': 1,
             'followRedirects': True,
             'crawlExternalLinks': False,
+            'archiveWarc': False,
 
             # Request settings
             'userAgent': 'LibreCrawl/1.0 (Web Crawler)',
@@ -498,6 +501,7 @@ class SettingsManager:
             'delay': settings['crawlDelay'],
             'follow_redirects': settings['followRedirects'],
             'crawl_external': settings['crawlExternalLinks'],
+            'archive_warc': bool(settings.get('archiveWarc', False)),
             'user_agent': settings['userAgent'],
             'timeout': settings['timeout'],
             'retries': settings['retries'],

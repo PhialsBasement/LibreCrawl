@@ -7,6 +7,7 @@ let defaultSettings = {
     crawlDelay: 1,
     followRedirects: true,
     crawlExternalLinks: false,
+    archiveWarc: false,
 
     // Request settings
     userAgent: 'LibreCrawl/1.0 (Web Crawler)',
@@ -359,6 +360,12 @@ function applyTierRestrictions(tier) {
 
     const allowedTabs = tierTabs[tier] || [];
 
+    // Archiving sits in the Crawler tab but needs the same tier as JavaScript rendering
+    const archiveWarcGroup = document.getElementById('archiveWarcGroup');
+    if (archiveWarcGroup) {
+        archiveWarcGroup.style.display = allowedTabs.includes('javascript') ? 'block' : 'none';
+    }
+
     // Hide/show tab buttons based on tier
     const allTabButtons = document.querySelectorAll('.settings-tab-btn');
     allTabButtons.forEach(btn => {
@@ -463,7 +470,7 @@ function collectSettingsFromForm() {
 
     // Collect regular form fields
     const formFields = [
-        'maxDepth', 'maxUrls', 'crawlDelay', 'followRedirects', 'crawlExternalLinks',
+        'maxDepth', 'maxUrls', 'crawlDelay', 'followRedirects', 'crawlExternalLinks', 'archiveWarc',
         'userAgent', 'timeout', 'retries', 'acceptLanguage', 'respectRobotsTxt', 'allowCookies', 'discoverSitemaps', 'enablePageSpeed', 'googleApiKey',
         'includeExtensions', 'excludeExtensions', 'includePatterns', 'excludePatterns', 'maxFileSize', 'crawlImages',
         'enableDuplicationCheck', 'duplicationThreshold',

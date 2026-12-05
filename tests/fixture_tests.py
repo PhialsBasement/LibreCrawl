@@ -1606,6 +1606,66 @@ def test_warc_archives_each_page_requisite_once():
            with_archive == without_archive, str(sorted(with_archive ^ without_archive)))
 
 
+def test_warc_setting_needs_the_javascript_tier():
+    from src.settings_manager import SettingsManager
+
+    def archiving_after_save(tier):
+        manager = SettingsManager(tier=tier)
+        manager.save_settings({**manager.get_settings(), 'archiveWarc': True})
+        return manager.get_crawler_config()['archive_warc']
+
+    by_tier = {tier: archiving_after_save(tier) for tier in ('guest', 'user', 'extra', 'admin')}
+    result('warc setting: only tiers that can use JavaScript rendering can turn archiving on',
+           by_tier == {'guest': False, 'user': False, 'extra': True, 'admin': True}, str(by_tier))
+
+
+def test_warc_download_list_and_delete_endpoints():
+    import tempfile
+    from src import auth_db, crawl_db
+    from src.core import warc_archiver
+    saved = (auth_db.DB_FILE, crawl_db.DB_FILE, warc_archiver.ARCHIVES_DIR, sys.argv)
+    tmp = tempfile.TemporaryDirectory()
+    try:
+        auth_db.DB_FILE = crawl_db.DB_FILE = os.path.join(tmp.name, 'users.db')
+        warc_archiver.ARCHIVES_DIR = os.path.join(tmp.name, 'archives')
+        sys.argv = ['main.py']
+        import main
+        auth_db.init_db()  # main may already be imported, with its tables made in another database
+        _, _, owner_id = auth_db.create_user('owner', 'owner@example.com', 'password123')
+        _, _, other_id = auth_db.create_user('other', 'other@example.com', 'password123')
+        archived_crawl = crawl_db.create_crawl(owner_id, 'session-a', 'https://site.test', 'site.test', {})
+        plain_crawl = crawl_db.create_crawl(owner_id, 'session-b', 'https://site.test', 'site.test', {})
+        archive_path = warc_archiver.warc_path_for_crawl(archived_crawl)
+        warc_archiver.WarcArchiver(archive_path).write_response('https://site.test/', 200, [], b'<html></html>')
+        archive_bytes = open(archive_path, 'rb').read()
+
+        def client_for(user_id):
+            client = main.app.test_client()
+            with client.session_transaction() as sess:
+                sess['user_id'], sess['username'], sess['tier'] = user_id, 'u', 'admin'
+            return client
+
+        owner, other = client_for(owner_id), client_for(other_id)
+        download = owner.get(f'/api/crawls/{archived_crawl}/warc')
+        result('warc endpoint: the owner downloads the archive as a .warc.gz attachment',
+               download.status_code == 200 and download.data == archive_bytes
+               and '.warc.gz' in download.headers.get('Content-Disposition', ''), str(download.status_code))
+        result("warc endpoint: another user can't download it",
+               other.get(f'/api/crawls/{archived_crawl}/warc').status_code == 404)
+        result('warc endpoint: a crawl without an archive answers 404',
+               owner.get(f'/api/crawls/{plain_crawl}/warc').status_code == 404)
+
+        listed = {c['id']: c['has_warc'] for c in owner.get('/api/crawls/list').get_json()['crawls']}
+        result('warc endpoint: the crawl list says which crawls have an archive',
+               listed == {archived_crawl: True, plain_crawl: False}, str(listed))
+
+        owner.delete(f'/api/crawls/{archived_crawl}/delete')
+        result('warc endpoint: deleting a crawl deletes its archive', not os.path.exists(archive_path))
+    finally:
+        auth_db.DB_FILE, crawl_db.DB_FILE, warc_archiver.ARCHIVES_DIR, sys.argv = saved
+        tmp.cleanup()
+
+
 # A host that can't resolve: the page only loads if the request really goes through the proxy
 PROXY_ONLY_URL = 'http://librecrawl-proxy-test.invalid/'
 PROXY_USER, PROXY_PASSWORD = 'crawler', 'p@ss word'
@@ -1714,6 +1774,8 @@ TESTS = (
     test_css_requisite_urls_found_in_stylesheets,
     test_stylesheet_recognised_by_extension_when_served_generically,
     test_warc_archives_each_page_requisite_once,
+    test_warc_setting_needs_the_javascript_tier,
+    test_warc_download_list_and_delete_endpoints,
 )
 
 

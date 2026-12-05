@@ -10,6 +10,11 @@ from warcio.warcwriter import WARCWriter
 ARCHIVES_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
                             'data', 'archives')
 
+def warc_path_for_crawl(crawl_id, archives_dir=None):
+    """Where a saved crawl's archive lives."""
+    return os.path.join(archives_dir or ARCHIVES_DIR, f'crawl-{int(crawl_id)}.warc.gz')
+
+
 # Describe the stored body as-is: it is already decoded and not chunked
 _DECODED_BODY_HEADERS = {'content-encoding', 'transfer-encoding', 'content-length'}
 
