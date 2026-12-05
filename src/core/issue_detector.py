@@ -5,7 +5,7 @@ import threading
 import time
 from collections import defaultdict
 from fnmatch import fnmatch
-from urllib.parse import urlparse
+from urllib.parse import urlsplit
 
 from .crawl_analysis import (canonical_target, canonical_targets, is_canonicalised,
                              noindex_source, nofollow_source)
@@ -29,6 +29,41 @@ def has_alt_attribute(image):
     if 'has_alt' in image:
         return bool(image['has_alt'])
     return True
+
+
+def matches_exclusion_pattern(url, pattern):
+    """Whether a URL matches one issue exclusion pattern.
+
+    /path or *glob matches the path, ?param=* a query parameter, a bare
+    domain that domain and its subdomains, and domain/path* the domain plus
+    path. * is a wildcard; without one a pattern matches as a prefix.
+    """
+    pattern = (pattern or '').strip()
+    try:
+        parts = urlsplit(url or '')
+        host = (parts.hostname or '').lower()
+    except ValueError:
+        return False  # unparseable (e.g. a broken IPv6 host): nothing to match
+    if not pattern:
+        return False
+    if pattern.startswith('?'):
+        return any(_glob_match(f'?{param}', pattern) for param in parts.query.split('&') if param)
+    if pattern.startswith(('/', '*')):
+        return _glob_match(parts.path, pattern)
+
+    pattern = re.sub(r'^https?://', '', pattern, flags=re.IGNORECASE)
+    if '/' not in pattern:
+        domain = pattern.lower()
+        return host == domain or host.endswith('.' + domain)
+    pattern_host, pattern_path = pattern.split('/', 1)
+    return _glob_match(f'{host}/{parts.path.lstrip("/")}', f'{pattern_host.lower()}/{pattern_path}')
+
+
+def _glob_match(text, pattern):
+    """* is a wildcard and ? is literal, since query patterns start with one."""
+    if '*' in pattern:
+        return fnmatch(text, pattern.replace('?', '[?]'))
+    return text.startswith(pattern)
 
 
 class IssueDetector:
@@ -448,6 +483,8 @@ class IssueDetector:
         for img in broken_images:
             status = img.get('status', 0)
             img_url = img.get('url', '')
+            if self._should_exclude(img_url):
+                continue
             if status == 0:
                 issues.append({
                     'url': url,
@@ -690,19 +727,7 @@ class IssueDetector:
 
     def _should_exclude(self, url):
         """Check if URL should be excluded from issue detection"""
-        try:
-            path = urlparse(url or '').path
-        except ValueError:
-            return False  # unparseable (e.g. a broken IPv6 host): nothing to match
-
-        for pattern in self.exclusion_patterns:
-            if '*' in pattern:
-                if fnmatch(path, pattern):
-                    return True
-            elif path == pattern or path.startswith(pattern.rstrip('*')):
-                return True
-
-        return False
+        return any(matches_exclusion_pattern(url, pattern) for pattern in self.exclusion_patterns)
 
     def _get_status_code_message(self, status_code):
         """Get descriptive message for HTTP status codes"""

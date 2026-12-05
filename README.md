@@ -373,7 +373,7 @@ Click "Settings" to configure:
 - **Filters**: file types and URL patterns to include/exclude
 - **Export options**: formats and fields to export
 - **Custom CSS**: personalize the UI appearance with custom styles
-- **Issue exclusion**: patterns to exclude from SEO issue detection
+- **Issue exclusion**: patterns to exclude from SEO issue detection. A pattern can be a path (`/admin/*`, `*.json`), a query parameter (`?s=*`), a domain (`what3words.com`, which also covers its subdomains) or a domain and path (`example.com/blog/*`). Excluded URLs raise no issues themselves, and links or images pointing to them aren't reported as broken.
 
 For PageSpeed analysis, add a Google API key in Settings > Requests for higher rate limits (25k/day vs limited).
 

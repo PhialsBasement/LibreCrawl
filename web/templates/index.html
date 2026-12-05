@@ -1115,7 +1115,7 @@
                         <textarea id="issueExclusionPatterns" rows="20" placeholder="/admin/*
 /wp-admin/*
 *.json"></textarea>
-                        <span class="setting-help">Use * for wildcards. Examples: /admin/*, *.json, /test/*</span>
+                        <span class="setting-help">Use * for wildcards. Paths: /admin/*, *.json. Query parameters: ?s=*. Domains: what3words.com (with subdomains) or example.com/blog/*. Matching pages raise no issues, and links or images pointing to them aren't reported as broken.</span>
                         <div style="margin-top: 10px;">
                             <button type="button" onclick="resetIssueExclusions()" style="background: #6b7280; padding: 8px 16px; border-radius: 6px; border: none; color: white; cursor: pointer;">
                                 Reset to Defaults

@@ -311,6 +311,8 @@ class CrawlAnalyzer:
                 # are unique inlinks, as Screaming Frog's "Unique Inlinks")
                 inlinks[target] += 1
                 outlinks[source] += 1
+                if self.should_exclude(target):
+                    continue
                 if target_row is not None:
                     status = target_row.get('status_code')
                     if target_row.get('error_type') == 'blocked_by_robots':
@@ -322,7 +324,7 @@ class CrawlAnalyzer:
                 elif _is_broken(link.get('target_status')):
                     broken_internal[source].append(
                         f'{target} ({link.get("target_status") or "no response"})')
-            elif _is_broken(link.get('target_status')):
+            elif _is_broken(link.get('target_status')) and not self.should_exclude(target):
                 status = link.get('target_status')
                 broken_external[source].append(f'{target} ({status or "no response"})')
 

@@ -1562,6 +1562,55 @@ def test_css_requisite_urls_found_in_stylesheets():
     result('requisites: CSS imports, fonts and images resolve against the stylesheet', found == expected, str(found))
 
 
+def test_issue_exclusion_pattern_types():
+    from src.core.issue_detector import matches_exclusion_pattern
+    # (url, pattern, should match)
+    cases = [
+        ('https://site.test/wp-admin/edit.php', '/wp-admin/*', True),       # path glob, as before
+        ('https://site.test/data/feed.json', '*.json', True),               # path glob, as before
+        ('https://site.test/wp-admin', '/wp-admin/*', False),
+        ('https://site.test/?s=shoes', '?s=*', True),                       # query parameter
+        ('https://site.test/page?lang=en&s=x', '?s=*', True),               # ...anywhere in the query
+        ('https://site.test/sale', '?s=*', False),
+        ('https://what3words.com/a.b.c', 'what3words.com', True),           # bare domain
+        ('https://map.what3words.com/x', 'what3words.com', True),           # ...and its subdomains
+        ('https://what3words.com.au/', 'what3words.com', False),            # ...but not lookalikes
+        ('https://what3words.com/a.b.c', 'https://what3words.com', True),   # scheme is ignored
+        ('https://what3words.com/x', 'what3words.com/*', True),             # domain plus path
+        ('https://other.test/what3words.com/x', 'what3words.com/*', False),
+        ('https://example.com/blog/post', 'example.com/blog/', True),       # prefix without a wildcard
+        ('https://example.com/shop', 'example.com/blog/', False),
+    ]
+    wrong = [(url, pattern) for url, pattern, expected in cases
+             if matches_exclusion_pattern(url, pattern) != expected]
+    result('issue exclusion: path, query, domain and domain/path patterns match as documented', not wrong, str(wrong))
+
+
+def test_excluded_link_targets_raise_no_link_issues():
+    """Issue #122: excluding what3words.com didn't stop broken-link issues about links to it."""
+    site_port, external_port = BASE_PORT + 42, BASE_PORT + 43
+    # The same external server under two hostnames: one excluded, one not
+    excluded_target = f'http://localhost:{external_port}/gone'
+    reported_target = f'http://127.0.0.1:{external_port}/also-gone'
+    external = serve(make_handler({}), external_port)
+    site = serve(make_handler({
+        '/': html(f'<a href="{excluded_target}">w3w</a> <a href="{reported_target}">x</a>'
+                  '<a href="/only-excluded">next</a>'),
+        '/only-excluded': html(f'<a href="{excluded_target}">w3w</a>'),
+    }), site_port)
+    try:
+        crawler = crawl(f'http://127.0.0.1:{site_port}/', issue_exclusion_patterns=['localhost'])
+    finally:
+        site.shutdown()
+        external.shutdown()
+    broken_link_issues = {i['url'].rsplit('/', 1)[-1] or 'home': i['details']
+                          for i in crawler.issue_detector.detected_issues if i['issue'] == 'Broken External Links'}
+    home = broken_link_issues.get('home', '')
+    result('issue exclusion: an excluded link target is left out of broken link issues',
+           reported_target in home and excluded_target not in home and 'only-excluded' not in broken_link_issues,
+           str(broken_link_issues))
+
+
 def test_word_count_is_page_content_only():
     from bs4 import BeautifulSoup
     from src.core.seo_extractor import SEOExtractor
@@ -1886,6 +1935,8 @@ TESTS = (
     test_css_requisite_urls_found_in_stylesheets,
     test_stylesheet_recognised_by_extension_when_served_generically,
     test_word_count_is_page_content_only,
+    test_issue_exclusion_pattern_types,
+    test_excluded_link_targets_raise_no_link_issues,
     test_warc_archives_each_page_requisite_once,
     test_warc_skips_requisites_of_offsite_redirect_targets,
     test_warc_javascript_mode_archives_what_the_browser_loads,
