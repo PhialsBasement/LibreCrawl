@@ -1476,6 +1476,59 @@ def test_warc_archive_survives_concurrent_writes():
            len(responses) == expected and bodies_match, f'{len(responses)} records')
 
 
+def _crawl_into_temp_archive_dir(port, routes, **config):
+    """Crawl a fixture site with archives written to a temporary directory.
+
+    Returns the crawler and the archive files found there.
+    """
+    import tempfile
+    import src.crawler as crawler_module
+    saved_dir = crawler_module.ARCHIVES_DIR
+    site = serve(make_handler(routes), port)
+    with tempfile.TemporaryDirectory() as tmp:
+        crawler_module.ARCHIVES_DIR = tmp
+        try:
+            crawler = crawl(f'http://127.0.0.1:{port}/', **config)
+        finally:
+            crawler_module.ARCHIVES_DIR = saved_dir
+            site.shutdown()
+        archives = {name: read_warc(os.path.join(tmp, name)) for name in os.listdir(tmp)}
+    return crawler, archives
+
+
+ARCHIVE_SITE = {
+    '/': html('<a href="/old">old</a> <a href="/about">about</a>'),
+    '/old': (301, '/new'),
+    '/new': html('<h1>new home</h1>'),
+    '/about': html('<h1>about</h1>'),
+}
+
+
+def test_warc_records_pages_and_redirect_hops():
+    port = BASE_PORT + 32
+    _, archives = _crawl_into_temp_archive_dir(port, ARCHIVE_SITE, archive_warc=True)
+    if len(archives) != 1:
+        result('warc: crawl writes one archive with every page and redirect hop', False, f'archives: {list(archives)}')
+        return
+    records = next(iter(archives.values()))
+    base = f'http://127.0.0.1:{port}'
+    status_of = {r[1]: r for r in records if r[0] == 'response'}
+    expected_pages = {f'{base}/', f'{base}/new', f'{base}/about'}
+    redirect = status_of.get(f'{base}/old')
+    result('warc: crawl writes one archive with every page and redirect hop',
+           records[0][0] == 'warcinfo' and expected_pages <= set(status_of)
+           and redirect is not None and redirect[2].get('Location') == '/new',
+           f'uris: {sorted(status_of)}')
+    about = status_of.get(f'{base}/about')
+    result('warc: archived page body is the HTML the site served',
+           about is not None and about[3] == ARCHIVE_SITE['/about'].encode(), repr(about[3][:60]) if about else 'missing')
+
+
+def test_warc_is_off_by_default():
+    _, archives = _crawl_into_temp_archive_dir(BASE_PORT + 33, ARCHIVE_SITE)
+    result('warc: no archive is written unless archiving is turned on', archives == {}, f'archives: {list(archives)}')
+
+
 # A host that can't resolve: the page only loads if the request really goes through the proxy
 PROXY_ONLY_URL = 'http://librecrawl-proxy-test.invalid/'
 PROXY_USER, PROXY_PASSWORD = 'crawler', 'p@ss word'
@@ -1578,6 +1631,8 @@ TESTS = (
     test_proxy_is_used_with_javascript_rendering,
     test_warc_archive_appends_across_resume,
     test_warc_archive_survives_concurrent_writes,
+    test_warc_records_pages_and_redirect_hops,
+    test_warc_is_off_by_default,
 )
 
 

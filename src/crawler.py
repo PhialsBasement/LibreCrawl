@@ -2,6 +2,7 @@
 Main web crawler orchestrator with smooth rate limiting and modular architecture.
 Refactored for better code practices and maintainability.
 """
+import os
 import requests
 import socket
 import ssl
@@ -151,6 +152,7 @@ from src.core.memory_monitor import MemoryMonitor
 from src.core.memory_profiler import UserMemoryTracker
 from src.core.event_log import CrawlEventLog
 from src.core.custom_extractor import CustomExtractor
+from src.core.warc_archiver import WarcArchiver, ARCHIVES_DIR
 from src.core.crawl_analysis import CrawlAnalyzer, ANALYSIS_ISSUES, apply_indexability
 from src.core.link_manager import normalize_url
 from src.core.seo_extractor import MAX_CANONICALS
@@ -185,6 +187,7 @@ class WebCrawler:
         self.rate_limiter = None
         self.link_manager = None
         self.js_renderer = None
+        self.warc_archiver = None
         self.sitemap_parser = None
         self.issue_detector = None
         self.custom_extractor = None
@@ -318,6 +321,7 @@ class WebCrawler:
             'js_max_concurrent_pages': 3,
             'custom_extractors': [],
             'list_mode': False,
+            'archive_warc': False,
             'issue_exclusion_patterns': [
                 # WordPress admin & system paths
                 '/wp-admin/*', '/wp-content/plugins/*', '/wp-content/themes/*', '/wp-content/uploads/*',
@@ -507,6 +511,29 @@ class WebCrawler:
         # Initialize JS renderer if needed
         if self.config.get('enable_javascript', False):
             self.js_renderer = JavaScriptRenderer(self.config)
+
+        self.warc_archiver = self._create_warc_archiver() if self.config.get('archive_warc') else None
+
+    def _create_warc_archiver(self):
+        """One archive per crawl, named after its database id when it has one."""
+        name = f'crawl-{self.crawl_id}' if self.crawl_id else f'crawl-unsaved-{int(time.time())}'
+        return WarcArchiver(os.path.join(ARCHIVES_DIR, f'{name}.warc.gz'), warcinfo={
+            'software': 'LibreCrawl',
+            'format': 'WARC File Format 1.1',
+            'isPartOf': self.start_url or self.base_url or '',
+        })
+
+    def _archive_requests_response(self, response):
+        """Write a requests response, and each redirect hop before it, to the archive."""
+        if not self.warc_archiver:
+            return
+        try:
+            for hop in [*response.history, response]:
+                self.warc_archiver.write_response(str(hop.url), hop.status_code,
+                                                  list(hop.raw.headers.items()), hop.content)
+        except Exception as e:
+            print(f"Web archive disabled for this crawl, writing failed: {e}")
+            self.warc_archiver = None
 
     def _reset_state(self):
         """Reset crawler state"""
@@ -1276,6 +1303,8 @@ class WebCrawler:
                     if attempt >= retries:
                         raise e
                     time.sleep(1)
+
+            self._archive_requests_response(response)
 
             # Determine if URL is internal
             is_internal = self.link_manager.is_internal(url)
