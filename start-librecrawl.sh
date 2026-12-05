@@ -11,6 +11,12 @@ if docker compose version &> /dev/null; then
         exit 1
     fi
 
+    # macOS's AirPlay Receiver already listens on 5000
+    if [[ "$OSTYPE" == "darwin"* ]]; then
+        export EXTERNAL_PORT="${EXTERNAL_PORT:-5001}"
+    fi
+    URL="http://localhost:${EXTERNAL_PORT:-5000}"
+
     echo "Docker found! Starting LibreCrawl with Docker..."
     docker compose up -d
 
@@ -23,7 +29,7 @@ if docker compose version &> /dev/null; then
         echo ""
         echo "================================================================================"
         echo "LibreCrawl is running!"
-        echo "Opening browser to http://localhost:5000"
+        echo "Opening browser to $URL"
         echo ""
         echo "Press Ctrl+C to stop LibreCrawl and exit"
         echo "DO NOT close this terminal or LibreCrawl will keep running in the background!"
@@ -32,11 +38,11 @@ if docker compose version &> /dev/null; then
 
         # Detect OS and open browser
         if [[ "$OSTYPE" == "linux-gnu"* ]]; then
-            xdg-open http://localhost:5000 2>/dev/null || sensible-browser http://localhost:5000
+            xdg-open "$URL" 2>/dev/null || sensible-browser "$URL"
         elif [[ "$OSTYPE" == "darwin"* ]]; then
-            open http://localhost:5000
+            open "$URL"
         else
-            echo "Please open http://localhost:5000 in your browser"
+            echo "Please open $URL in your browser"
         fi
 
         # Trap Ctrl+C to gracefully shutdown
@@ -87,18 +93,7 @@ else
         exit 1
     fi
 
-    # Run LibreCrawl with Python in local mode
+    # main.py picks the port (5001 on macOS) and opens the browser itself
     echo "Starting LibreCrawl in local mode..."
-    echo "Opening browser to http://localhost:5000"
-
-    # Open browser after 2 seconds (give Flask time to start)
-    (sleep 2 && {
-        if [[ "$OSTYPE" == "linux-gnu"* ]]; then
-            xdg-open http://localhost:5000 2>/dev/null || sensible-browser http://localhost:5000
-        elif [[ "$OSTYPE" == "darwin"* ]]; then
-            open http://localhost:5000
-        fi
-    }) &
-
     .venv/bin/python main.py -l
 fi
