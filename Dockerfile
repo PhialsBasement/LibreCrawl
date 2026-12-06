@@ -28,6 +28,7 @@ RUN apt-get update && apt-get install -y \
     libxkbcommon0 \
     libxrandr2 \
     xdg-utils \
+    gosu \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy requirements first for better layer caching
@@ -58,12 +59,25 @@ USER librecrawl
 # Install all Playwright browsers as non-root user (installs to /home/librecrawl/.cache/ms-playwright)
 RUN playwright install
 
+# Switch back to root so the entrypoint can fix ownership of a bind-mounted
+# /app/data (e.g. created by the Docker daemon as root:root) before dropping
+# privileges to librecrawl via gosu
+USER root
+
+# Install the entrypoint (strip CRLF in case of a Windows checkout)
+COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+RUN sed -i 's/\r$//' /usr/local/bin/docker-entrypoint.sh \
+    && chmod +x /usr/local/bin/docker-entrypoint.sh
+
 # Expose Flask port
 EXPOSE 5000
 
 # Set environment variables
 ENV FLASK_APP=main.py
 ENV PYTHONUNBUFFERED=1
+ENV PLAYWRIGHT_BROWSERS_PATH=/home/librecrawl/.cache/ms-playwright
+
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
 
 # Run the application
 # The command is handled by docker-compose.yml
