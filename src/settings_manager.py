@@ -42,7 +42,7 @@ class SettingsManager:
             'discoverSitemaps', 'enablePageSpeed', 'googleApiKey',
             # Filters tab
             'includeExtensions', 'excludeExtensions', 'includePatterns', 'excludePatterns', 'maxFileSize',
-            'crawlImages',
+            'crawlImages', 'checkImages',
             # JavaScript tab
             'enableJavaScript', 'jsWaitTime', 'jsTimeout', 'jsBrowser', 'jsHeadless',
             'jsUserAgent', 'jsViewportWidth', 'jsViewportHeight', 'jsMaxConcurrentPages',
@@ -103,6 +103,7 @@ class SettingsManager:
             'excludePatterns': '',
             'maxFileSize': 50,
             'crawlImages': False,
+            'checkImages': True,
 
             # Duplication detection settings
             'enableDuplicationCheck': True,
@@ -510,6 +511,7 @@ class SettingsManager:
             'allow_cookies': settings['allowCookies'],
             'include_extensions': [ext.strip() for ext in settings['includeExtensions'].split(',') if ext.strip()],
             'crawl_images': settings.get('crawlImages', False),
+            'check_images': settings.get('checkImages', True),
             'exclude_extensions': [ext.strip() for ext in settings['excludeExtensions'].split(',') if ext.strip()],
             'include_patterns': [p.strip() for p in settings['includePatterns'].split('\n') if p.strip()],
             'exclude_patterns': [p.strip() for p in settings['excludePatterns'].split('\n') if p.strip()],
