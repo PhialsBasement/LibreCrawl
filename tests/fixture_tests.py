@@ -654,6 +654,35 @@ def test_crawl_delay_is_honoured():
         srv.shutdown()
 
 
+def test_head_checks_honour_crawl_delay():
+    """Image and external link HEAD checks hit the site too, so they must
+    wait under the same delay as page fetches rather than run 5 at once."""
+    site = BASE_PORT + 24
+    stamps = []
+    routes = {'/': html(''.join(f'<img src="/i{i}.png">' for i in range(6)))}
+    routes.update({f'/i{i}.png': png() for i in range(6)})
+
+    class Timed(make_handler(routes)):
+        def do_GET(self):
+            if self.path.endswith('.png'):
+                stamps.append(time.time())
+            super().do_GET()
+
+        do_HEAD = do_GET
+
+    srv = serve(Timed, site)
+    try:
+        crawl(f'http://127.0.0.1:{site}/', delay=0.3)
+        # Measured over the whole run: the server notes when it handles a
+        # request, which jitters under load, while the spacing is on sending
+        span = max(stamps) - min(stamps) if stamps else 0
+        result('delay: every image was HEAD-checked', len(stamps) == 6, f'{len(stamps)} requests')
+        result('delay: HEAD checks spaced by the configured 0.3s', span >= 5 * 0.3 * 0.9,
+               f'6 checks took {span:.3f}s')
+    finally:
+        srv.shutdown()
+
+
 def test_list_mode_fetches_only_the_list():
     """List mode fetches the listed URLs across any number of sites,
     follows no links, skips sitemaps and honours robots.txt."""
@@ -2076,6 +2105,7 @@ TESTS = (
     test_export_formats_apply_to_every_data_type,
     test_empty_alt_is_not_missing_alt,
     test_crawl_delay_is_honoured,
+    test_head_checks_honour_crawl_delay,
     test_list_mode_fetches_only_the_list,
     test_custom_extraction,
     test_ngram_analyzer,
