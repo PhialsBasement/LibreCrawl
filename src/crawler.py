@@ -1838,6 +1838,10 @@ class WebCrawler:
         except Exception as e:
             print(f"Error saving crawl analysis: {e}")
 
+    def _wait_for_rate_limit(self):
+        if self.config.get('delay', 0) > 0 and self.rate_limiter:
+            self.rate_limiter.acquire()
+
     def _head_check_new_links(self, new_links, result, depth):
         """HEAD-check a page's new image links and uncrawled external links.
 
@@ -1909,11 +1913,15 @@ class WebCrawler:
             content_type = ''
             size = 0
             try:
+                # These requests reach the same site as the page fetches, so
+                # they wait their turn under the same delay
+                self._wait_for_rate_limit()
                 resp = self.session.head(url, timeout=5, allow_redirects=True)
                 # Plenty of servers refuse HEAD but serve GET; confirm with a
                 # streamed GET whose body is never read
                 if resp.status_code in (403, 405, 501):
                     resp.close()
+                    self._wait_for_rate_limit()
                     resp = self.session.get(url, timeout=5, allow_redirects=True, stream=True)
                     resp.close()
                 link['target_status'] = resp.status_code
