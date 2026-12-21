@@ -654,6 +654,32 @@ def test_crawl_delay_is_honoured():
         srv.shutdown()
 
 
+def test_check_images_off_skips_image_requests():
+    """With check_images off a page's images are listed from its HTML, alt
+    text and all, but never requested from the site."""
+    site = BASE_PORT + 25
+    hits = []
+    srv = serve(make_handler({
+        '/': html('<img src="/a.png" alt="Logo"><img src="/b.png"><a href="/p.html">p</a>'),
+        '/p.html': html('<p>page</p>'),
+        '/a.png': png(), '/b.png': png(),
+    }, hits=hits), site)
+    try:
+        crawler = crawl(f'http://127.0.0.1:{site}/', check_images=False)
+        images = [l for l in crawler.link_manager.all_links if l.get('placement') == 'image']
+        rows = {r['url'] for r in crawler.crawl_results}
+        result('check_images off: no image requested', not any('.png' in h for h in hits), str(hits))
+        result('check_images off: image links still recorded', len(images) == 2, f'{len(images)} links')
+        result('check_images off: no image rows synthesized', not any(u.endswith('.png') for u in rows), str(rows))
+        result('check_images off: pages still crawled', f'http://127.0.0.1:{site}/p.html' in rows)
+
+        hits.clear()
+        crawl(f'http://127.0.0.1:{site}/')
+        result('check_images on by default', 'HEAD /a.png' in hits, str(hits))
+    finally:
+        srv.shutdown()
+
+
 def test_list_mode_fetches_only_the_list():
     """List mode fetches the listed URLs across any number of sites,
     follows no links, skips sitemaps and honours robots.txt."""
@@ -2076,6 +2102,7 @@ TESTS = (
     test_export_formats_apply_to_every_data_type,
     test_empty_alt_is_not_missing_alt,
     test_crawl_delay_is_honoured,
+    test_check_images_off_skips_image_requests,
     test_list_mode_fetches_only_the_list,
     test_custom_extraction,
     test_ngram_analyzer,

@@ -310,6 +310,7 @@ class WebCrawler:
             'allow_cookies': True,
             'include_extensions': ['html', 'htm', 'php', 'asp', 'aspx', 'jsp'],
             'crawl_images': False,
+            'check_images': True,
             'exclude_extensions': ['pdf', 'doc', 'docx', 'zip', 'exe', 'dmg'],
             'include_patterns': [],
             'exclude_patterns': [],
@@ -1847,8 +1848,10 @@ class WebCrawler:
         are checked when crawl_external is off, so the External tab still
         lists them (with status) without crawling the other site.
         """
+        # With check_images off the image links are still recorded from the
+        # page's HTML, alt text included, but the site is not asked for them
         image_links = [l for l in new_links if l.get('placement') == 'image']
-        if image_links:
+        if image_links and self.config.get('check_images', True):
             self._head_check_links(image_links, depth)
             broken = [l for l in image_links
                       if l.get('target_status') is not None
