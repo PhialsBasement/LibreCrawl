@@ -19,6 +19,11 @@ let defaultSettings = {
     discoverSitemaps: true,
     enablePageSpeed: false,
     googleApiKey: '',
+    dataforseoLogin: '',
+    dataforseoPassword: '',
+    dataforseoLocationCode: 2840,
+    dataforseoLanguageCode: 'en',
+    dataforseoKeywordLimit: 20,
 
     // Filter settings
     includeExtensions: 'html,htm,php,asp,aspx,jsp',
@@ -270,6 +275,12 @@ let defaultSettings = {
 *.min.css`
 };
 
+function settingsForLocalStorage(settings) {
+    const stored = {...settings};
+    delete stored.dataforseoPassword;
+    return stored;
+}
+
 // Initialize settings when page loads
 document.addEventListener('DOMContentLoaded', function() {
     loadSettings();
@@ -472,6 +483,7 @@ function collectSettingsFromForm() {
     const formFields = [
         'maxDepth', 'maxUrls', 'crawlDelay', 'followRedirects', 'crawlExternalLinks', 'archiveWarc',
         'userAgent', 'timeout', 'retries', 'acceptLanguage', 'respectRobotsTxt', 'allowCookies', 'discoverSitemaps', 'enablePageSpeed', 'googleApiKey',
+        'dataforseoLogin', 'dataforseoPassword', 'dataforseoLocationCode', 'dataforseoLanguageCode', 'dataforseoKeywordLimit',
         'includeExtensions', 'excludeExtensions', 'includePatterns', 'excludePatterns', 'maxFileSize', 'crawlImages',
         'enableDuplicationCheck', 'duplicationThreshold',
         'exportFormat', 'concurrency', 'memoryLimit', 'logLevel', 'saveSession',
@@ -644,7 +656,7 @@ function saveSettings() {
 
     // Save to localStorage first (primary storage for persistence)
     try {
-        localStorage.setItem('librecrawl_settings', JSON.stringify(newSettings));
+        localStorage.setItem('librecrawl_settings', JSON.stringify(settingsForLocalStorage(newSettings)));
         console.log('Settings saved to localStorage');
     } catch (error) {
         console.error('Failed to save to localStorage:', error);
@@ -779,6 +791,18 @@ function validateSettings(settings) {
         }
     }
 
+    if (!Number.isInteger(settings.dataforseoLocationCode)
+            || settings.dataforseoLocationCode < 1 || settings.dataforseoLocationCode > 99999999) {
+        errors.push('DataForSEO location code must be a positive integer');
+    }
+    if (!/^[A-Za-z]{2,3}(?:-[A-Za-z]{2})?$/.test(settings.dataforseoLanguageCode)) {
+        errors.push('DataForSEO language code must be a code such as en or zh-TW');
+    }
+    if (!Number.isInteger(settings.dataforseoKeywordLimit)
+            || settings.dataforseoKeywordLimit < 1 || settings.dataforseoKeywordLimit > 1000) {
+        errors.push('DataForSEO keyword limit must be between 1 and 1000');
+    }
+
     // Validate proxy URL if proxy is enabled
     if (settings.enableProxy && settings.proxyUrl) {
         try {
@@ -809,43 +833,48 @@ function validateSettings(settings) {
 }
 
 function loadSettings() {
-    // Try to load from localStorage first (browser-specific persistence)
+    let browserSettings = null;
     try {
         const savedSettings = localStorage.getItem('librecrawl_settings');
         if (savedSettings) {
             const parsed = JSON.parse(savedSettings);
-            currentSettings = { ...defaultSettings, ...parsed };
-            console.log('Settings loaded from localStorage');
-
-            // Apply custom CSS after loading settings
-            applyCustomCSS();
-
-            // Sync to backend for crawler configuration
-            syncSettingsToBackend();
-            return;
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                browserSettings = parsed;
+            }
         }
     } catch (error) {
         console.warn('Failed to load settings from localStorage:', error);
     }
 
-    // Fallback: Load from backend (legacy support)
-    fetch('/api/get_settings')
+    return fetch('/api/get_settings')
         .then(response => response.json())
         .then(data => {
-            if (data.success) {
-                currentSettings = { ...defaultSettings, ...data.settings };
-                // Save to localStorage for future loads
-                localStorage.setItem('librecrawl_settings', JSON.stringify(currentSettings));
-                // Apply custom CSS after loading settings
+            if (!data.success || !data.settings) {
+                currentSettings = browserSettings
+                    ? {...defaultSettings, ...browserSettings} : {...defaultSettings};
                 applyCustomCSS();
-            } else {
-                console.warn('Failed to load settings, using defaults');
-                currentSettings = { ...defaultSettings };
+                return;
             }
+
+            const serverPassword = typeof data.settings.dataforseoPassword === 'string'
+                ? data.settings.dataforseoPassword : '';
+            currentSettings = {...defaultSettings, ...data.settings};
+            if (browserSettings) {
+                currentSettings = {
+                    ...currentSettings,
+                    ...browserSettings,
+                    dataforseoPassword: serverPassword
+                };
+            }
+            localStorage.setItem('librecrawl_settings', JSON.stringify(settingsForLocalStorage(currentSettings)));
+            applyCustomCSS();
+            if (browserSettings) syncSettingsToBackend();
         })
         .catch(error => {
             console.error('Error loading settings:', error);
-            currentSettings = { ...defaultSettings };
+            currentSettings = browserSettings
+                ? {...defaultSettings, ...browserSettings} : {...defaultSettings};
+            applyCustomCSS();
         });
 }
 
@@ -887,7 +916,7 @@ function updateCrawlerSettings() {
 
 function exportSettings() {
     // Create downloadable settings file
-    const settingsBlob = new Blob([JSON.stringify(currentSettings, null, 2)], {
+    const settingsBlob = new Blob([JSON.stringify(settingsForLocalStorage(currentSettings), null, 2)], {
         type: 'application/json'
     });
 
@@ -909,16 +938,16 @@ function importSettings(event) {
     reader.onload = function(e) {
         try {
             const importedSettings = JSON.parse(e.target.result);
+            const mergedSettings = { ...defaultSettings, ...importedSettings };
 
-            // Validate imported settings
-            const validation = validateSettings(importedSettings);
+            // Validate after merging so older exports gain the new defaults
+            const validation = validateSettings(mergedSettings);
             if (!validation.valid) {
                 alert('Invalid settings file: ' + validation.errors.join(', '));
                 return;
             }
 
-            // Merge with defaults to ensure all fields are present
-            currentSettings = { ...defaultSettings, ...importedSettings };
+            currentSettings = mergedSettings;
             populateSettingsForm();
             showNotification('Settings imported successfully', 'success');
 

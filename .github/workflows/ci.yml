@@ -31,6 +31,9 @@ jobs:
       - name: Run fixture tests
         run: python tests/fixture_tests.py
 
+      - name: Run settings UI regression tests
+        run: node --test tests/settings_ui_tests.js tests/dataforseo_ui_tests.js
+
   start-script-linux-python:
     name: start-librecrawl.sh (Ubuntu, system Python, no Docker)
     runs-on: ubuntu-latest

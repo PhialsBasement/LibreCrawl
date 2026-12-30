@@ -1,6 +1,12 @@
 import json
 import os
+import re
 from pathlib import Path
+
+from src.dataforseo import (
+    DEFAULT_KEYWORD_LIMIT, DEFAULT_LANGUAGE_CODE, DEFAULT_LOCATION_CODE,
+    LANGUAGE_CODE_PATTERN, MAX_CREDENTIAL_LENGTH, MAX_KEYWORD_LIMIT, MAX_LOCATION_CODE,
+)
 
 class SettingsManager:
     def __init__(self, session_id=None, user_id=None, tier='guest'):
@@ -40,6 +46,8 @@ class SettingsManager:
             # Requests tab
             'userAgent', 'timeout', 'retries', 'acceptLanguage', 'respectRobotsTxt', 'allowCookies',
             'discoverSitemaps', 'enablePageSpeed', 'googleApiKey',
+            'dataforseoLogin', 'dataforseoPassword', 'dataforseoLocationCode',
+            'dataforseoLanguageCode', 'dataforseoKeywordLimit',
             # Filters tab
             'includeExtensions', 'excludeExtensions', 'includePatterns', 'excludePatterns', 'maxFileSize',
             'crawlImages',
@@ -95,6 +103,11 @@ class SettingsManager:
             'discoverSitemaps': True,
             'enablePageSpeed': False,
             'googleApiKey': '',
+            'dataforseoLogin': '',
+            'dataforseoPassword': '',
+            'dataforseoLocationCode': DEFAULT_LOCATION_CODE,
+            'dataforseoLanguageCode': DEFAULT_LANGUAGE_CODE,
+            'dataforseoKeywordLimit': DEFAULT_KEYWORD_LIMIT,
 
             # Filter settings
             'includeExtensions': 'html,htm,php,asp,aspx,jsp',
@@ -457,7 +470,9 @@ class SettingsManager:
                 'jsViewportWidth': (800, 4000),
                 'jsViewportHeight': (600, 3000),
                 'jsMaxConcurrentPages': (1, 10),
-                'duplicationThreshold': (0.0, 1.0)
+                'duplicationThreshold': (0.0, 1.0),
+                'dataforseoLocationCode': (1, MAX_LOCATION_CODE),
+                'dataforseoKeywordLimit': (1, MAX_KEYWORD_LIMIT)
             }
 
             for key, (min_val, max_val) in numeric_validations.items():
@@ -471,6 +486,17 @@ class SettingsManager:
             for key in required_strings:
                 if key in settings and not settings[key].strip():
                     return False
+
+            for key in ('dataforseoLocationCode', 'dataforseoKeywordLimit'):
+                if isinstance(settings[key], bool) or not isinstance(settings[key], int):
+                    return False
+            for key in ('dataforseoLogin', 'dataforseoPassword'):
+                value = settings[key]
+                if not isinstance(value, str) or len(value) > MAX_CREDENTIAL_LENGTH:
+                    return False
+            language = settings['dataforseoLanguageCode']
+            if not isinstance(language, str) or not re.fullmatch(LANGUAGE_CODE_PATTERN, language):
+                return False
 
             # Validate export fields is a list
             if 'exportFields' in settings and not isinstance(settings['exportFields'], list):

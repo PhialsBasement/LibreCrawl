@@ -2064,6 +2064,263 @@ def _playwright_available():
         return False
 
 
+def _mock_api_response(payload):
+    class Response:
+        status_code = 200
+
+        def json(self):
+            return payload
+
+    return Response()
+
+
+def test_dataforseo_client_reads_ranked_keywords():
+    from unittest.mock import patch
+    from src.dataforseo import DataForSEOTarget, RANKED_KEYWORDS_URL
+
+    target = 'https://site.test/page'
+    item = {
+        'keyword_data': {
+            'keyword': 'seo crawler',
+            'keyword_info': {'search_volume': 140},
+        },
+        'ranked_serp_element': {'serp_item': {
+            'rank_absolute': 2,
+            'url': target,
+            'backlinks_info': {
+                'backlinks': 468, 'referring_domains': 150, 'referring_pages': 357,
+            },
+        }},
+    }
+    response_payload = {
+        'status_code': 20000,
+        'tasks': [{
+            'status_code': 20000,
+            'result': [{'items': [item]}],
+        }],
+    }
+    calls = []
+
+    def fake_post(url, **kwargs):
+        calls.append((url, kwargs['json'][0]))
+        return _mock_api_response(response_payload)
+
+    with patch('src.dataforseo.requests.post', fake_post):
+        payload = DataForSEOTarget('login', 'password', keyword_limit=5).enrich(target)
+
+    expected = {
+        'target': target,
+        'location_code': 2840,
+        'language_code': 'en',
+        'keywords': [{'keyword': 'seo crawler', 'search_volume': 140, 'rank': 2, 'url': target}],
+        'backlinks': 468,
+        'referring_domains': 150,
+        'referring_pages': 357,
+    }
+    result('dataforseo: exact URL keywords, volume, rank and backlinks are parsed',
+           payload == expected, str(payload))
+    result('dataforseo: ranked backlinks avoid a second API request',
+           calls == [(RANKED_KEYWORDS_URL, {
+               'target': target, 'location_code': 2840, 'language_code': 'en', 'limit': 5,
+           })], str(calls))
+
+
+def test_dataforseo_client_fills_backlinks_without_rankings():
+    from unittest.mock import patch
+    from src.dataforseo import (
+        BACKLINKS_SUMMARY_URL, DataForSEOTarget, RANKED_KEYWORDS_URL,
+    )
+
+    target = 'https://site.test/unranked'
+    calls = []
+
+    def fake_post(url, **kwargs):
+        calls.append(url)
+        if url == RANKED_KEYWORDS_URL:
+            return _mock_api_response({
+                'status_code': 20000,
+                'tasks': [{'status_code': 20000, 'result': [{'items': []}]}],
+            })
+        return _mock_api_response({
+            'status_code': 20000,
+            'tasks': [{'status_code': 20000, 'result': [{
+                'backlinks': 7, 'referring_domains': 3, 'referring_pages': 5,
+            }]}],
+        })
+
+    with patch('src.dataforseo.requests.post', fake_post):
+        payload = DataForSEOTarget('login', 'password').enrich(target)
+
+    result('dataforseo: unranked pages still get target backlink counts',
+           payload['keywords'] == [] and payload['backlinks'] == 7
+           and payload['referring_domains'] == 3 and payload['referring_pages'] == 5,
+           str(payload))
+    result('dataforseo: backlink fallback uses the summary endpoint only when needed',
+           calls == [RANKED_KEYWORDS_URL, BACKLINKS_SUMMARY_URL], str(calls))
+
+
+def test_dataforseo_client_allows_page_without_any_results():
+    from unittest.mock import patch
+    from src.dataforseo import DataForSEOTarget, RANKED_KEYWORDS_URL
+
+    def fake_post(url, **kwargs):
+        if url == RANKED_KEYWORDS_URL:
+            return _mock_api_response({
+                'status_code': 20000,
+                'tasks': [{'status_code': 20000, 'result': [{'items': []}]}],
+            })
+        return _mock_api_response({
+            'status_code': 20000,
+            'tasks': [{'status_code': 20000, 'result': []}],
+        })
+
+    with patch('src.dataforseo.requests.post', fake_post):
+        payload = DataForSEOTarget('login', 'password').enrich('https://site.test/unranked')
+    result('dataforseo: no rankings and no backlink summary stays empty rather than failing',
+           payload['keywords'] == [] and payload['backlinks'] is None
+           and payload['referring_domains'] is None, str(payload))
+
+
+def test_dataforseo_client_keeps_keywords_when_backlinks_fail():
+    from unittest.mock import patch
+    from src.dataforseo import DataForSEOTarget, RANKED_KEYWORDS_URL
+
+    target = 'https://site.test/page'
+    item = {
+        'keyword_data': {
+            'keyword': 'paid keyword',
+            'keyword_info': {'search_volume': 140},
+        },
+        'ranked_serp_element': {'serp_item': {
+            'rank_absolute': 2,
+            'url': target,
+        }},
+    }
+    ranked_response = {
+        'status_code': 20000,
+        'tasks': [{'status_code': 20000, 'result': [{'items': [item]}]}],
+    }
+
+    def fake_post(url, **kwargs):
+        if url == RANKED_KEYWORDS_URL:
+            return _mock_api_response(ranked_response)
+        response = _mock_api_response({})
+        response.status_code = 500
+        return response
+
+    with patch('src.dataforseo.requests.post', fake_post):
+        payload = DataForSEOTarget('login', 'password').enrich(target)
+
+    result('dataforseo: backlink failure keeps paid keywords and reports the error',
+           payload['keywords'] == [{
+               'keyword': 'paid keyword', 'search_volume': 140, 'rank': 2, 'url': target,
+           }]
+           and payload['backlinks'] is None
+           and payload['backlinks_error'] == 'DataForSEO returned HTTP 500',
+           str(payload))
+
+
+def test_dataforseo_endpoint_enriches_only_selected_urls():
+    from unittest.mock import patch
+    from src import auth_db, crawl_db
+
+    with TempApp() as env:
+        _, _, owner_id = auth_db.create_user('dfs-owner', 'dfs@example.com', 'password123')
+        crawl_id = crawl_db.create_crawl(
+            owner_id, 'dfs-session', 'https://site.test', 'site.test', {})
+        rows = [
+            {'url': 'https://site.test/', 'status_code': 200, 'is_internal': True},
+            {'url': 'https://site.test/private', 'status_code': 200, 'is_internal': True},
+        ]
+        assert crawl_db.save_url_batch(crawl_id, rows)
+        client = env.client(owner_id, 'dfs-session')
+        loaded = client.post(f'/api/crawls/{crawl_id}/load')
+        assert loaded.status_code == 200, loaded.get_data(as_text=True)
+        settings = client.get('/api/get_settings').get_json()['settings']
+        settings.update({
+            'dataforseoLogin': 'dfs-login',
+            'dataforseoPassword': 'dfs-password',
+            'dataforseoLanguageCode': 'zh-TW',
+        })
+        assert client.post('/api/save_settings', json=settings).get_json()['success']
+
+        def fake_enrich(self, target):
+            return {
+                'target': target,
+                'location_code': 2840,
+                'language_code': 'zh-TW',
+                'keywords': [{'keyword': 'selected', 'search_volume': 12, 'rank': 3, 'url': target}],
+                'backlinks': None,
+                'referring_domains': None,
+                'referring_pages': None,
+                'backlinks_error': 'DataForSEO returned HTTP 500',
+            }
+
+        with patch('src.dataforseo.DataForSEOTarget.enrich', fake_enrich):
+            response = client.post('/api/dataforseo/enrich', json={'urls': [rows[0]['url']]})
+        data = response.get_json()
+        saved = {row['url']: row for row in crawl_db.load_crawled_urls(crawl_id)}
+        selected = saved[rows[0]['url']].get('dataforseo') or {}
+        result('dataforseo: enrichment saves only the selected URL row',
+               response.status_code == 200 and data.get('updated') == 1
+               and selected.get('keywords', [{}])[0].get('keyword') == 'selected'
+               and saved[rows[1]['url']].get('dataforseo') is None,
+               str(data))
+        result('dataforseo: region language codes pass settings and endpoint validation',
+               response.status_code == 200 and selected.get('language_code') == 'zh-TW',
+               str(data))
+        result('dataforseo: backlink failure keeps keywords and reports the URL',
+               data.get('updated') == 1
+               and data.get('errors') == [{
+                   'url': rows[0]['url'], 'error': 'Backlinks: DataForSEO returned HTTP 500',
+               }]
+               and selected.get('keywords', [{}])[0].get('keyword') == 'selected',
+               str(data))
+        result('dataforseo: API credentials are not returned or saved in crawl rows',
+               'dfs-login' not in response.get_data(as_text=True)
+               and 'dfs-password' not in response.get_data(as_text=True)
+               and 'dfs-password' not in str(selected), str(selected))
+
+
+def test_dataforseo_endpoint_validates_batch_and_urls():
+    with TempApp() as env:
+        client = env.client(1)
+        too_many = client.post('/api/dataforseo/enrich', json={
+            'urls': [f'https://site.test/{index}' for index in range(11)],
+        })
+        invalid = client.post('/api/dataforseo/enrich', json={'urls': ['not a URL']})
+        non_object = client.post('/api/dataforseo/enrich', json=['not', 'an', 'object'])
+        result('dataforseo: batches are capped and malformed targets are rejected',
+               too_many.status_code == 400 and invalid.status_code == 400
+               and non_object.status_code == 400,
+               f'too many {too_many.status_code}, invalid {invalid.status_code}, '
+               f'non-object {non_object.status_code}')
+
+
+def test_dataforseo_export_fields():
+    import main
+
+    enrichment = {
+        'target': 'https://site.test/',
+        'keywords': [{'keyword': 'seo crawler', 'search_volume': 140, 'rank': 2}],
+        'backlinks': 42,
+        'referring_domains': 6,
+        'referring_pages': 9,
+    }
+    fields = ['url', 'dataforseo', 'dataforseo_backlinks',
+              'dataforseo_referring_domains', 'dataforseo_referring_pages']
+    rows, fields = main.prepare_url_export(
+        [{'url': 'https://site.test/', 'dataforseo': enrichment}], fields, join=True)
+    csv_text = main.generate_csv_export(rows, fields)
+    json_rows, json_fields = main.prepare_url_export(
+        [{'url': 'https://site.test/', 'dataforseo': enrichment}], fields, join=False)
+    json_text = main.generate_json_export(json_rows, json_fields)
+    result('dataforseo: exports include keywords and backlink columns',
+           'dataforseo_backlinks' in csv_text and '42' in csv_text
+           and 'seo crawler' in csv_text and '"keywords"' in json_text,
+           csv_text[:200])
+
+
 TESTS = (
     test_cross_domain_redirect,
     test_external_images,
@@ -2106,6 +2363,13 @@ TESTS = (
     test_warc_setting_needs_the_javascript_tier,
     test_warc_download_list_and_delete_endpoints,
     test_crawls_are_private_to_their_owner_and_guest_session,
+    test_dataforseo_client_reads_ranked_keywords,
+    test_dataforseo_client_fills_backlinks_without_rankings,
+    test_dataforseo_client_allows_page_without_any_results,
+    test_dataforseo_client_keeps_keywords_when_backlinks_fail,
+    test_dataforseo_endpoint_enriches_only_selected_urls,
+    test_dataforseo_endpoint_validates_batch_and_urls,
+    test_dataforseo_export_fields,
 )
 
 

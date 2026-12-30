@@ -133,6 +133,7 @@ def init_crawl_tables():
                 schema_org TEXT,
                 redirects TEXT,
                 linked_from TEXT,
+                dataforseo TEXT,
 
                 external_links INTEGER,
                 internal_links INTEGER,
@@ -187,6 +188,12 @@ def init_crawl_tables():
         # Migration: analysis, JSON of ANALYSIS_KEYS
         try:
             cursor.execute('ALTER TABLE crawled_urls ADD COLUMN analysis TEXT')
+        except sqlite3.OperationalError:
+            pass  # Column already exists
+
+        # Migration: optional DataForSEO enrichment for selected URLs
+        try:
+            cursor.execute('ALTER TABLE crawled_urls ADD COLUMN dataforseo TEXT')
         except sqlite3.OperationalError:
             pass  # Column already exists
 
@@ -380,7 +387,9 @@ def save_url_batch(crawl_id, urls):
                     url_data.get('link_check_only', False),
                     (json.dumps(url_data['custom_extraction'])
                      if url_data.get('custom_extraction') is not None else None),
-                    _analysis_json(url_data)
+                    _analysis_json(url_data),
+                    (json.dumps(url_data['dataforseo'])
+                     if url_data.get('dataforseo') is not None else None)
                 )
                 rows.append(row)
 
@@ -393,8 +402,8 @@ def save_url_batch(crawl_id, urls):
                     meta_tags, og_tags, twitter_tags, json_ld, analytics, images,
                     hreflang, schema_org, redirects, linked_from,
                     external_links, internal_links, response_time, javascript_rendered,
-                    error_type, render_time, link_check_only, custom_extraction, analysis
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    error_type, render_time, link_check_only, custom_extraction, analysis, dataforseo
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ''', rows)
 
             print(f"Saved {len(urls)} URLs to database for crawl {crawl_id}")
@@ -507,6 +516,21 @@ def update_url_analysis(crawl_id, urls, chunk_size=5000, with_linked_from=True):
         return True
     except Exception as e:
         print(f"Error saving crawl analysis: {e}")
+        return False
+
+
+def update_url_dataforseo(crawl_id, data_by_url):
+    """Save enrichment JSON only on the selected rows of one crawl."""
+    if not data_by_url:
+        return True
+    try:
+        rows = [(json.dumps(data), crawl_id, url) for url, data in data_by_url.items()]
+        with get_db() as conn:
+            conn.executemany(
+                'UPDATE crawled_urls SET dataforseo = ? WHERE crawl_id = ? AND url = ?', rows)
+        return True
+    except Exception as e:
+        print(f"Error saving DataForSEO enrichment: {e}")
         return False
 
 
@@ -807,7 +831,7 @@ def load_crawled_urls(crawl_id, limit=None, offset=0):
                 # Parse JSON fields
                 for field in ['h2', 'h3', 'meta_tags', 'og_tags', 'twitter_tags',
                              'json_ld', 'analytics', 'images', 'hreflang',
-                             'schema_org', 'redirects', 'linked_from', 'heading_texts']:
+                             'schema_org', 'redirects', 'linked_from', 'heading_texts', 'dataforseo']:
                     if url_data.get(field):
                         try:
                             url_data[field] = json.loads(url_data[field])

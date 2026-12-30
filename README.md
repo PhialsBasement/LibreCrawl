@@ -47,6 +47,7 @@ LibreCrawl crawls websites and gives you detailed information about pages, links
 - 📊 **SEO analysis** - Extract titles, meta descriptions, headings, etc.
 - 🔗 **Link analysis** - Track internal and external links with detailed relationship mapping
 - 📈 **PageSpeed Insights integration** - Analyze Core Web Vitals
+- 🔎 **DataForSEO enrichment** - Add keywords, search volume, rankings and backlinks to selected URLs
 - 💾 **Multiple export formats** - CSV, Excel (XLSX), JSON, or XML
 - 🔍 **Issue detection** - Automated SEO issue identification
 - 🧩 **N-gram analysis** - Phrase frequency across body text, headings, titles, and inlink anchor text, with a CSV export
@@ -376,6 +377,10 @@ Click "Settings" to configure:
 - **Issue exclusion**: patterns to exclude from SEO issue detection. A pattern can be a path (`/admin/*`, `*.json`), a query parameter (`?s=*`), a domain (`what3words.com`, which also covers its subdomains) or a domain and path (`example.com/blog/*`). Excluded URLs raise no issues themselves, and links or images pointing to them aren't reported as broken.
 
 For PageSpeed analysis, add a Google API key in Settings > Requests for higher rate limits (25k/day vs limited).
+
+### DataForSEO enrichment
+
+Add your DataForSEO login and password in **Settings > Requests**, then open the **DataForSEO** tab after saving a crawl. Select exact URLs with the checkboxes or use include and exclude wildcard patterns. `*` matches any characters and `?` matches one character; patterns are matched anywhere in the URL, so `*librecrawl.com` selects its pages. Only those URLs are sent to DataForSEO; each run is limited to 10 URLs and uses your API credits. Keywords, search volume, Google positions and backlink counts are saved on the selected URL rows and can be included in exports.
 
 ### Using a proxy
 

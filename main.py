@@ -30,6 +30,9 @@ from functools import wraps
 from src.crawler import WebCrawler
 from src.core.ngram_analyzer import NgramAnalyzer
 from src.settings_manager import SettingsManager
+from src.dataforseo import (
+    LANGUAGE_CODE_PATTERN, MAX_BATCH_URLS, MAX_KEYWORD_LIMIT, MAX_LOCATION_CODE,
+)
 
 NGRAM_EXPORT_FIELDS = [
     'gram', 'body', 'density', 'body_unlinked', 'headings',
@@ -407,6 +410,35 @@ def flatten_custom_extraction(urls, fields, join=True):
     return [row(u) for u in urls], new_fields
 
 
+def flatten_dataforseo(urls, fields, join=True):
+    """Expose the stored enrichment as JSON and useful backlink columns."""
+    selected = [field for field in fields if field in (
+        'dataforseo', 'dataforseo_backlinks',
+        'dataforseo_referring_domains', 'dataforseo_referring_pages')]
+    if not selected:
+        return urls, fields
+    plain = [field for field in fields if field not in selected]
+
+    def row(url_data):
+        data = url_data.get('dataforseo') or {}
+        if not isinstance(data, dict):
+            data = {}
+        result = {field: url_data.get(field, '') for field in plain}
+        for field in selected:
+            if field == 'dataforseo':
+                result[field] = data if not join else json.dumps(data, ensure_ascii=False)
+            else:
+                result[field] = data.get(field.removeprefix('dataforseo_'), '')
+        return result
+
+    return [row(url) for url in urls], fields
+
+
+def prepare_url_export(urls, fields, join=True):
+    urls, fields = flatten_dataforseo(urls, fields, join=join)
+    return flatten_custom_extraction(urls, fields, join=join)
+
+
 def generate_csv_export(urls, fields):
     """Generate CSV export content"""
     output = StringIO()
@@ -436,6 +468,8 @@ def generate_csv_export(urls, fields):
                 row[field] = f"{len(value)} scripts" if value else ''
             elif field == 'images' and isinstance(value, list):
                 row[field] = f"{len(value)} images" if value else ''
+            elif field == 'dataforseo' and isinstance(value, dict):
+                row[field] = json.dumps(value, ensure_ascii=False)
             elif field == 'internal_links' and isinstance(value, (int, float)):
                 row[field] = f"{int(value)} internal links" if value else '0 internal links'
             elif field == 'external_links' and isinstance(value, (int, float)):
@@ -1339,6 +1373,92 @@ def update_crawler_settings():
     except Exception as e:
         return jsonify({'success': False, 'error': str(e)})
 
+@app.route('/api/dataforseo/enrich', methods=['POST'])
+@login_required
+def dataforseo_enrich():
+    """Enrich only the selected URLs of the current saved crawl."""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'success': False, 'error': 'Expected a JSON object'}), 400
+    selected = data.get('urls')
+    if not isinstance(selected, list) or not selected:
+        return jsonify({'success': False, 'error': 'Select at least one URL'}), 400
+    if any(not isinstance(url, str) for url in selected):
+        return jsonify({'success': False, 'error': 'URLs must be strings'}), 400
+    if len(selected) > MAX_BATCH_URLS:
+        return jsonify({
+            'success': False,
+            'error': f'Select at most {MAX_BATCH_URLS} URLs per enrichment run'
+        }), 400
+    selected = list(dict.fromkeys(selected))
+
+    from src.dataforseo import DataForSEOTarget, DataForSEOError, validate_target
+    try:
+        for url in selected:
+            validate_target(url)
+    except ValueError as exc:
+        return jsonify({'success': False, 'error': str(exc)}), 400
+
+    crawler = get_or_create_crawler()
+    if crawler.is_running:
+        return jsonify({'success': False, 'error': 'Wait for the crawl to finish'}), 409
+    if not crawler.crawl_id:
+        return jsonify({'success': False, 'error': 'Save the crawl before enriching it'}), 400
+
+    with crawler.results_lock:
+        rows = {row.get('url'): row for row in crawler.crawl_results if row.get('url')}
+    missing = [url for url in selected if url not in rows]
+    if missing:
+        return jsonify({'success': False, 'error': 'Selected URLs are not in this crawl'}), 400
+
+    settings = get_session_settings().get_settings()
+    login, password = settings.get('dataforseoLogin', ''), settings.get('dataforseoPassword', '')
+    if not isinstance(login, str) or not isinstance(password, str) or not login.strip() or not password:
+        return jsonify({
+            'success': False,
+            'error': 'Add your DataForSEO login and password in Settings > Requests'
+        }), 400
+    location_code = settings.get('dataforseoLocationCode')
+    language_code = settings.get('dataforseoLanguageCode')
+    keyword_limit = settings.get('dataforseoKeywordLimit')
+    if (isinstance(location_code, bool) or not isinstance(location_code, int)
+            or not 1 <= location_code <= MAX_LOCATION_CODE):
+        return jsonify({'success': False, 'error': 'Invalid DataForSEO location code'}), 400
+    if not isinstance(language_code, str) or not re.fullmatch(LANGUAGE_CODE_PATTERN, language_code):
+        return jsonify({'success': False, 'error': 'Invalid DataForSEO language code'}), 400
+    if (isinstance(keyword_limit, bool) or not isinstance(keyword_limit, int)
+            or not 1 <= keyword_limit <= MAX_KEYWORD_LIMIT):
+        return jsonify({'success': False, 'error': 'Invalid DataForSEO keyword limit'}), 400
+
+    client = DataForSEOTarget(login.strip(), password, location_code, language_code, keyword_limit)
+    enriched, errors = {}, []
+    for url in selected:
+        try:
+            payload = client.enrich(url)
+            enriched[url] = payload
+            if payload.get('backlinks_error'):
+                errors.append({'url': url, 'error': f"Backlinks: {payload['backlinks_error']}"})
+        except DataForSEOError as exc:
+            errors.append({'url': url, 'error': str(exc)})
+
+    if enriched:
+        from src.crawl_db import update_url_dataforseo
+        if not update_url_dataforseo(crawler.crawl_id, enriched):
+            return jsonify({'success': False, 'error': 'Could not save DataForSEO results'}), 500
+        with crawler.results_lock:
+            for url, payload in enriched.items():
+                rows[url]['dataforseo'] = payload
+        crawler.event_log.emit_many(
+            'url_update', [crawler._client_url_data(rows[url]) for url in enriched])
+
+    return jsonify({
+        'success': True,
+        'updated': len(enriched),
+        'results': [{'url': url, 'dataforseo': payload} for url, payload in enriched.items()],
+        'errors': errors,
+    })
+
+
 @app.route('/api/pause_crawl', methods=['POST'])
 @login_required
 def pause_crawl():
@@ -1858,7 +1978,7 @@ def export_stream():
             if not regular_fields:
                 return jsonify({'success': False, 'error': 'No fields selected'}), 400
 
-            urls, regular_fields = flatten_custom_extraction(
+            urls, regular_fields = prepare_url_export(
                 urls, regular_fields, join=export_format != 'json')
 
             if export_format == 'json':
@@ -1894,6 +2014,8 @@ def export_stream():
 
 def _format_csv_value(value, field):
     """Format a value for CSV export (same logic as generate_csv_export)"""
+    if field == 'dataforseo' and isinstance(value, dict):
+        return json.dumps(value, ensure_ascii=False)
     if field == 'analytics' and isinstance(value, dict):
         parts = []
         if value.get('gtag') or value.get('ga4_id'): parts.append('GA4')
@@ -2259,7 +2381,7 @@ def export_data():
 
         # Generate regular export if there are regular fields
         if regular_fields:
-            urls, regular_fields = flatten_custom_extraction(
+            urls, regular_fields = prepare_url_export(
                 urls, regular_fields, join=export_format != 'json')
             if export_format == 'csv':
                 regular_content = generate_csv_export(urls, regular_fields)

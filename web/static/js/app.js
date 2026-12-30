@@ -38,7 +38,8 @@ let virtualScrollers = {
     issues: null,
     extraction: null,
     ngrams: null,
-    compare: null
+    compare: null,
+    dataforseo: null
 };
 
 // 'spider' follows links from one URL; 'list' checks a pasted list
@@ -719,6 +720,7 @@ function overviewUrls() {
 // Rebuild the URL virtual scrollers from crawlState.urls, honoring the
 // active sidebar filter if one is set
 function refreshUrlTables() {
+    if (window.refreshDataforseoTable) window.refreshDataforseoTable();
     if (isExtractionTabActive()) {
         refreshExtractionTable();
     }
@@ -1420,6 +1422,8 @@ function initializeVirtualScrollers() {
             });
             console.log('Issues virtual scroller initialized');
         }
+
+        if (window.initializeDataforseoTable) window.initializeDataforseoTable();
     } catch (error) {
         console.error('Error initializing virtual scrollers:', error);
     }
@@ -2050,6 +2054,7 @@ function clearAllTables() {
     if (virtualScrollers.compare) {
         virtualScrollers.compare.clear();
     }
+    if (window.resetDataforseoTable) window.resetDataforseoTable();
     const compareSummary = document.getElementById('compareSummary');
     if (compareSummary) compareSummary.innerHTML = '';
     const compareStatus = document.getElementById('compareStatus');
@@ -2096,6 +2101,9 @@ function addUrlToTable(urlData) {
         virtualScrollers.internal.appendData([urlData]);
     } else if (!urlData.is_internal && virtualScrollers.external) {
         virtualScrollers.external.appendData([urlData]);
+    }
+    if (virtualScrollers.dataforseo && isDataforseoTabActive()) {
+        virtualScrollers.dataforseo.appendData([urlData]);
     }
 
     // Reapply current filter if one is active
@@ -2145,6 +2153,10 @@ function switchTab(tabName) {
 
     if (tabName === 'compare') {
         loadCompareOptions();
+    }
+
+    if (tabName === 'dataforseo' && window.refreshDataforseoTable) {
+        window.refreshDataforseoTable();
     }
 
     // Load pending issues data if switching to Issues tab

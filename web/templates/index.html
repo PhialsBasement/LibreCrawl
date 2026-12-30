@@ -231,6 +231,7 @@
                         <button class="tab-btn" onclick="switchTab('ngrams')">N-Grams</button>
                         <button class="tab-btn" onclick="switchTab('compare')">Compare</button>
                         <button class="tab-btn" onclick="switchTab('pagespeed')">PageSpeed</button>
+                        <button class="tab-btn" onclick="switchTab('dataforseo')">DataForSEO</button>
                         <button class="tab-btn" onclick="switchTab('visualization')">Visualization</button>
                     </div>
 
@@ -563,6 +564,36 @@
                             </div>
                         </div>
 
+                        <div id="dataforseo-tab" class="tab-pane">
+                            <div class="filter-bar" style="margin-bottom: 15px; flex-wrap: wrap;">
+                                <input id="dataforseoIncludePattern" type="text" spellcheck="false" placeholder="Include wildcard (e.g. *librecrawl.com)" style="padding: 8px 12px; min-width: 220px;">
+                                <input id="dataforseoExcludePattern" type="text" spellcheck="false" placeholder="Exclude wildcard (optional)" style="padding: 8px 12px; min-width: 220px;">
+                                <button class="btn btn-secondary" onclick="selectDataforseoUrls()">Select matching</button>
+                                <button class="btn btn-secondary" onclick="clearDataforseoSelection()">Clear selection</button>
+                                <button class="btn btn-primary" id="dataforseoEnrichButton" onclick="enrichDataforseoUrls()">Enrich selected</button>
+                                <span id="dataforseoSelectionCount" style="color: #cbd5e1;">0 selected</span>
+                            </div>
+                            <p style="color: #94a3b8; font-size: 13px;">
+                                Select exact URLs individually or with wildcard patterns. Use * for any characters and ? for one character; patterns match anywhere in the URL.
+                                Only selected URLs are sent to DataForSEO. Each run is limited to 10 URLs and uses your DataForSEO API credits.
+                            </p>
+                            <div id="dataforseoStatus" style="margin-bottom: 12px; color: #cbd5e1;"></div>
+                            <div class="table-container">
+                                <table class="data-table" id="dataforseoTable">
+                                    <thead>
+                                        <tr>
+                                            <th>Select</th>
+                                            <th>URL</th>
+                                            <th>Keywords (search volume / rank)</th>
+                                            <th>Backlinks</th>
+                                            <th>Referring domains</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="dataforseoTableBody"></tbody>
+                                </table>
+                            </div>
+                        </div>
+
                         <div id="visualization-tab" class="tab-pane">
                             <div class="visualization-container">
                                 <div class="visualization-header">
@@ -790,6 +821,31 @@
                             <a href="https://developers.google.com/speed/docs/insights/v5/get-started" target="_blank" style="color: #8b5cf6;">Get API key here</a>
                         </span>
                     </div>
+
+                    <h3 style="margin-top: 30px;">DataForSEO</h3>
+                    <div class="setting-group">
+                        <label for="dataforseoLogin">DataForSEO login</label>
+                        <input type="text" id="dataforseoLogin" autocomplete="username" placeholder="Your DataForSEO API login">
+                    </div>
+                    <div class="setting-group">
+                        <label for="dataforseoPassword">DataForSEO password</label>
+                        <input type="password" id="dataforseoPassword" autocomplete="current-password" placeholder="Your DataForSEO API password">
+                        <span class="setting-help">Used only when you explicitly enrich selected URLs. Never included in crawl exports.</span>
+                    </div>
+                    <div class="setting-group">
+                        <label for="dataforseoLocationCode">Google location code</label>
+                        <input type="number" id="dataforseoLocationCode" value="2840" min="1" max="99999999">
+                        <span class="setting-help">2840 is Google in the United States</span>
+                    </div>
+                    <div class="setting-group">
+                        <label for="dataforseoLanguageCode">Google language code</label>
+                        <input type="text" id="dataforseoLanguageCode" value="en" maxlength="8" placeholder="en or zh-TW">
+                    </div>
+                    <div class="setting-group">
+                        <label for="dataforseoKeywordLimit">Keywords per URL</label>
+                        <input type="number" id="dataforseoKeywordLimit" value="20" min="1" max="1000">
+                        <span class="setting-help">Maximum ranked keywords returned for each selected URL</span>
+                    </div>
                 </div>
 
                 <!-- Filter Settings -->
@@ -992,6 +1048,22 @@
                             <label class="checkbox-label">
                                 <input type="checkbox" name="exportFields" value="custom_extraction">
                                 Custom Extraction (one column per extractor)
+                            </label>
+                            <label class="checkbox-label">
+                                <input type="checkbox" name="exportFields" value="dataforseo">
+                                DataForSEO keywords (JSON)
+                            </label>
+                            <label class="checkbox-label">
+                                <input type="checkbox" name="exportFields" value="dataforseo_backlinks">
+                                DataForSEO backlinks
+                            </label>
+                            <label class="checkbox-label">
+                                <input type="checkbox" name="exportFields" value="dataforseo_referring_domains">
+                                DataForSEO referring domains
+                            </label>
+                            <label class="checkbox-label">
+                                <input type="checkbox" name="exportFields" value="dataforseo_referring_pages">
+                                DataForSEO referring pages
                             </label>
                             <label class="checkbox-label">
                                 <input type="checkbox" name="exportFields" value="issues_detected">
@@ -1249,6 +1321,7 @@
     <script src="/static/js/visualization.js"></script>
     <script src="/static/js/plugin-loader.js"></script>
     <script src="/static/js/app.js"></script>
+    <script src="/static/js/dataforseo.js"></script>
     <script src="/static/js/dashboard.js"></script>
     <script src="/static/js/settings.js"></script>
 </body>
