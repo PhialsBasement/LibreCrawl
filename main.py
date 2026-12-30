@@ -251,18 +251,13 @@ if ZOHO.enabled:
     print("=" * 60)
 
 def get_client_ip():
-    """Get the real client IP address, checking Cloudflare headers first"""
-    # Check Cloudflare header first
-    if 'CF-Connecting-IP' in request.headers:
-        return request.headers['CF-Connecting-IP']
-    # Check other common proxy headers
-    if 'X-Forwarded-For' in request.headers:
-        # X-Forwarded-For can contain multiple IPs, take the first one
-        return request.headers['X-Forwarded-For'].split(',')[0].strip()
-    if 'X-Real-IP' in request.headers:
-        return request.headers['X-Real-IP']
-    # Fall back to direct connection IP
-    return request.remote_addr
+    """The address of the connection, not a header the client can set.
+
+    CF-Connecting-IP, X-Forwarded-For and X-Real-IP are not read. Nothing here
+    knows whether a proxy in front of the app set them, so a guest could change
+    the address on each request and pass the crawl quota.
+    """
+    return request.remote_addr or 'unknown'
 
 def login_required(f):
     """Decorator to require login for routes"""
