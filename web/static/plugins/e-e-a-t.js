@@ -9,6 +9,55 @@
 LibreCrawlPlugin.register({
     // Plugin metadata
     id: 'e-e-a-t',
+
+    _nonHtmlExtensions: new Set([
+        'png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'ico', 'bmp', 'avif', 'tif', 'tiff',
+        'css', 'js', 'mjs', 'cjs', 'map',
+        'pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'csv',
+        'xml', 'rss', 'atom', 'json', 'txt', 'yaml', 'yml',
+        'woff', 'woff2', 'ttf', 'otf', 'eot',
+        'mp4', 'webm', 'ogg', 'mp3', 'wav', 'flac', 'm4a', 'mov', 'avi',
+        'zip', 'gz', 'tar', 'rar', '7z'
+    ]),
+
+    isHtmlPage(u) {
+        if (!u || typeof u !== 'object') return false;
+        const rawType = typeof u.content_type === 'string'
+            ? u.content_type.split(';')[0].trim().toLowerCase()
+            : '';
+        if (rawType) {
+            return rawType === 'text/html' || rawType === 'application/xhtml+xml';
+        }
+        const hasSignal = (val) => {
+            if (!val) return false;
+            if (Array.isArray(val)) return val.length > 0;
+            if (typeof val === 'string') {
+                const trimmed = val.trim();
+                return trimmed.length > 0 && trimmed !== '[]' && trimmed !== '{}';
+            }
+            if (typeof val === 'object') return Object.keys(val).length > 0;
+            return Boolean(val);
+        };
+        if (hasSignal(u.meta_author) || hasSignal(u.json_ld) ||
+            hasSignal(u.og_tags) || Number(u.word_count) > 0) {
+            return true;
+        }
+        const rawUrl = typeof u.url === 'string' ? u.url.trim() : '';
+        if (!rawUrl) return true;
+        let pathname = rawUrl;
+        try {
+            pathname = new URL(rawUrl, 'http://localhost').pathname;
+        } catch (_) {
+            pathname = rawUrl.split('#')[0].split('?')[0];
+        }
+        const lastSegment = pathname.split('/').pop() || '';
+        const dotIndex = lastSegment.lastIndexOf('.');
+        if (dotIndex > 0 && dotIndex < lastSegment.length - 1) {
+            const ext = lastSegment.slice(dotIndex + 1).toLowerCase();
+            if (this._nonHtmlExtensions.has(ext)) return false;
+        }
+        return true;
+    },
     name: 'E-E-A-T Analyzer',
     version: '1.0.0',
     author: 'LibreCrawl Community',
@@ -300,6 +349,7 @@ LibreCrawlPlugin.register({
 
     // Analyze E-E-A-T signals across all URLs
     analyzeEEAT(urls, links) {
+        const htmlUrls = (Array.isArray(urls) ? urls : []).filter((u) => this.isHtmlPage(u));
         let totalScore = 0;
         let pagesWithAuthor = 0;
         let pagesWithSchema = 0;
@@ -310,7 +360,7 @@ LibreCrawlPlugin.register({
         let externalCitations = 0;
         const pageScores = [];
 
-        urls.forEach(url => {
+        htmlUrls.forEach(url => {
             let score = 0;
             const urlData = {
                 url: url.url,
@@ -372,8 +422,8 @@ LibreCrawlPlugin.register({
         pageScores.sort((a, b) => b.score - a.score);
 
         return {
-            totalPages: urls.length,
-            overallScore: urls.length > 0 ? Math.round(totalScore / urls.length) : 0,
+            totalPages: htmlUrls.length,
+            overallScore: htmlUrls.length > 0 ? Math.round(totalScore / htmlUrls.length) : 0,
             pagesWithAuthor,
             pagesWithSchema,
             pagesWithExternalLinks,
@@ -381,7 +431,7 @@ LibreCrawlPlugin.register({
             securePages,
             pagesWithGoodContent,
             externalCitations,
-            avgExternalLinks: urls.length > 0 ? externalCitations / urls.length : 0,
+            avgExternalLinks: htmlUrls.length > 0 ? externalCitations / htmlUrls.length : 0,
             topPages: pageScores
         };
     },
